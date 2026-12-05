@@ -4,7 +4,7 @@ use ndb::{NdbNote, TagElement};
 use serde_json::Value;
 use unicode_normalization::UnicodeNormalization;
 
-use super::{FIELD_SEPARATOR, FNV_OFFSET_BASIS, FNV_PRIME, LONG_FORM_KIND};
+use super::{FIELD_SEPARATOR, FNV_OFFSET_BASIS, FNV_PRIME};
 
 pub(crate) fn normalize_searchable_kinds(searchable_kinds: Option<&[u32]>) -> Option<Vec<u32>> {
     let mut searchable_kinds = searchable_kinds?.to_vec();
@@ -67,35 +67,129 @@ fn searchable_content(
         return Ok(String::new());
     }
 
+    let mut items = Vec::new();
     let content = note.content()?;
-    match note.kind() {
-        0 => Ok(metadata_search_text(content)),
-        LONG_FORM_KIND => long_form_search_text(note, content),
-        _ => Ok(content.to_owned()),
+    match content_format(note.kind()) {
+        ContentFormat::Text => items.push(content.to_owned()),
+        ContentFormat::JsonStringValues => items.extend(json_string_values(content, None)),
+        ContentFormat::JsonFields(fields) => {
+            items.extend(json_string_values(content, Some(fields)))
+        }
     }
-}
+    items.extend(tag_texts(note, searchable_tag_fields(note.kind()))?);
 
-fn metadata_search_text(content: &str) -> String {
-    let Ok(Value::Object(metadata)) = serde_json::from_str::<Value>(content) else {
-        return String::new();
-    };
-
-    metadata
-        .values()
-        .filter_map(|value| match value {
-            Value::String(value) => Some(value.clone()),
-            _ => None,
-        })
-        .collect::<Vec<_>>()
-        .join(FIELD_SEPARATOR)
+    Ok(items.join(FIELD_SEPARATOR))
 }
 
 fn is_search_indexed_kind(kind: u32, searchable_kinds: Option<&[u32]>) -> bool {
     searchable_kinds.is_none_or(|kinds| kinds.contains(&kind))
 }
 
-fn long_form_search_text(note: &NdbNote<'_>, content: &str) -> Result<String, Box<dyn Error>> {
-    let mut items = vec![content.to_owned()];
+/// How the `content` field of a kind carries searchable text.
+enum ContentFormat {
+    /// The content is text and is indexed as is.
+    Text,
+    /// The content is a JSON object and all of its string values are indexed.
+    JsonStringValues,
+    /// The content is a JSON object and only the named string fields are indexed.
+    JsonFields(&'static [&'static str]),
+}
+
+fn content_format(kind: u32) -> ContentFormat {
+    match kind {
+        // NIP-01 metadata, NIP-89 application handler (metadata-like)
+        0 | 31_990 => ContentFormat::JsonStringValues,
+        // NIP-28 channel creation and metadata
+        40 | 41 => ContentFormat::JsonFields(&["name", "about"]),
+        // NIP-15 stall, product, auction product
+        30_017 | 30_018 | 30_020 => ContentFormat::JsonFields(&["name", "description"]),
+        _ => ContentFormat::Text,
+    }
+}
+
+/// A tag whose value is human-readable text: its name and the position of the text in it.
+type TagField = (&'static str, usize);
+
+const TITLE: TagField = ("title", 1);
+const SUMMARY: TagField = ("summary", 1);
+const DESCRIPTION: TagField = ("description", 1);
+const NAME: TagField = ("name", 1);
+const LOCATION: TagField = ("location", 1);
+
+/// Tags indexed for full-text search, per kind, following the NIPs that define them.
+///
+/// Tags are listed per kind on purpose: the same tag name can carry unrelated data in
+/// another kind (NIP-57 zap receipts put a JSON zap request in `description`).
+fn searchable_tag_fields(kind: u32) -> &'static [TagField] {
+    match kind {
+        // NIP-7D thread, NIP-35 torrent, NIP-54 wiki, NIP-71 videos, NIP-B0 web bookmark
+        11 | 2003 | 30_818 | 21 | 22 | 34_235 | 34_236 | 39_701 => &[TITLE],
+        // NIP-68 picture
+        20 => &[TITLE, LOCATION],
+        // NIP-23 long-form content (capitalized names are accepted for older events)
+        30_023 => &[TITLE, SUMMARY, ("Title", 1), ("Summary", 1)],
+        // NIP-53 live event and meeting
+        30_311 | 30_313 => &[TITLE, SUMMARY],
+        // NIP-53 meeting space
+        30_312 => &[("room", 1), SUMMARY],
+        // NIP-52 calendar events, NIP-99 classified listings
+        31_922 | 31_923 | 30_402 | 30_403 => &[TITLE, SUMMARY, LOCATION],
+        // NIP-75 zap goal, NIP-94 file metadata
+        9041 | 1063 => &[SUMMARY],
+        // NIP-34 pull request and issue
+        1618 | 1621 => &[("subject", 1)],
+        // NIP-29 group metadata
+        39_000 => &[NAME, ("about", 1)],
+        // NIP-34 repository, NIP-58 badge definition, NIP-72 community, NIP-C0 code snippet
+        30_617 | 30_009 | 34_550 | 1337 => &[NAME, DESCRIPTION],
+        // NIP-CC geocache
+        37_516 => &[NAME],
+        // NIP-51 sets, NIP-52 calendar, NIP-5A sites, NIP-CC geocache list,
+        // NIP-CD slash command, NIP-F4 podcast and episode
+        30_000
+        | 30_002..=30_008
+        | 30_015
+        | 30_029
+        | 30_030
+        | 30_063
+        | 30_267
+        | 31_924
+        | 39_089
+        | 39_092
+        | 15_128
+        | 35_128
+        | 37_517
+        | 31_992
+        | 10_154
+        | 54 => &[TITLE, DESCRIPTION],
+        // NIP-84 highlight (quote highlight comment)
+        9802 => &[("comment", 1)],
+        // NIP-88 poll option label
+        1068 => &[("option", 2)],
+        _ => &[],
+    }
+}
+
+fn json_string_values(content: &str, fields: Option<&[&str]>) -> Vec<String> {
+    let Ok(Value::Object(object)) = serde_json::from_str::<Value>(content) else {
+        return Vec::new();
+    };
+
+    object
+        .iter()
+        .filter(|(key, _)| fields.is_none_or(|fields| fields.contains(&key.as_str())))
+        .filter_map(|(_, value)| match value {
+            Value::String(value) => Some(value.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn tag_texts(note: &NdbNote<'_>, fields: &[TagField]) -> Result<Vec<String>, Box<dyn Error>> {
+    let mut items = Vec::new();
+    if fields.is_empty() {
+        return Ok(items);
+    }
 
     for tag in note.tags() {
         let tag = tag?;
@@ -107,17 +201,20 @@ fn long_form_search_text(note: &NdbNote<'_>, content: &str) -> Result<String, Bo
         let Ok(name) = name.as_str() else {
             continue;
         };
-        if !matches!(name, "title" | "Title" | "summary" | "Summary") {
+        let Some(position) = fields
+            .iter()
+            .find_map(|(field, position)| (*field == name).then_some(*position))
+        else {
             continue;
-        }
+        };
 
-        let Some(value) = elements.next() else {
+        let Some(value) = elements.nth(position - 1) else {
             continue;
         };
         items.push(tag_element_to_string(value?)?);
     }
 
-    Ok(items.join(FIELD_SEPARATOR))
+    Ok(items)
 }
 
 fn update_hash(hash: &mut u64, bytes: &[u8]) {

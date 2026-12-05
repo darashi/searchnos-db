@@ -1072,6 +1072,102 @@ fn query_search_uses_kind_30023_title_and_summary_tags() {
     );
 }
 
+fn search_hits(storage: &Storage, query: &str) -> usize {
+    storage.query(&[Filter::new().search(query)]).unwrap().len()
+}
+
+#[test]
+fn query_search_uses_kind_2003_title_tag() {
+    let dir = test_dir("query-search-kind2003");
+    let storage = Storage::open_at(&dir, 1000).unwrap();
+
+    let event = note_with(
+        "00",
+        "aa",
+        10,
+        2003,
+        r#"[["title","Pride and Prejudice 2026 S01E01"],["x","7c6c60b0"],["file","Pride.mkv","100"]]"#,
+        "A new adaptation of the novel by Austen.",
+    );
+    storage.append_packet(&event).unwrap();
+
+    assert_eq!(search_hits(&storage, "pride and prejudice 2026"), 1);
+    assert_eq!(search_hits(&storage, "austen"), 1);
+    // Tags not listed for the kind stay out of the index.
+    assert_eq!(search_hits(&storage, "7c6c60b0"), 0);
+}
+
+#[test]
+fn query_search_uses_tag_text_at_listed_position() {
+    let dir = test_dir("query-search-kind1068");
+    let storage = Storage::open_at(&dir, 1000).unwrap();
+
+    let event = note_with(
+        "00",
+        "aa",
+        10,
+        1068,
+        r#"[["option","qj518h583","Yay"],["option","gga6cdnqj","Nay"]]"#,
+        "Pineapple on pizza?",
+    );
+    storage.append_packet(&event).unwrap();
+
+    assert_eq!(search_hits(&storage, "nay"), 1);
+    assert_eq!(search_hits(&storage, "qj518h583"), 0);
+}
+
+#[test]
+fn query_search_ignores_tags_of_kinds_without_listed_tags() {
+    let dir = test_dir("query-search-unlisted-tags");
+    let storage = Storage::open_at(&dir, 1000).unwrap();
+
+    // NIP-57 zap receipts carry a JSON zap request in `description`.
+    let zap_receipt = note_with(
+        "00",
+        "aa",
+        10,
+        9735,
+        r#"[["description","{\"content\":\"hidden words\"}"]]"#,
+        "",
+    );
+    // NIP-14 subjects of text notes are not indexed.
+    let text_note = note_with(
+        "11",
+        "aa",
+        11,
+        1,
+        r#"[["subject","secret subject"]]"#,
+        "body",
+    );
+    storage.append_packet(&zap_receipt).unwrap();
+    storage.append_packet(&text_note).unwrap();
+
+    assert_eq!(search_hits(&storage, "hidden"), 0);
+    assert_eq!(search_hits(&storage, "secret"), 0);
+    assert_eq!(search_hits(&storage, "body"), 1);
+}
+
+#[test]
+fn query_search_uses_listed_json_content_fields() {
+    let dir = test_dir("query-search-kind40");
+    let storage = Storage::open_at(&dir, 1000).unwrap();
+
+    let event = note_with(
+        "00",
+        "aa",
+        10,
+        40,
+        "[]",
+        r#"{"name":"Demo Channel","about":"A test channel.","picture":"https://example.com/cat.png"}"#,
+    );
+    storage.append_packet(&event).unwrap();
+
+    assert_eq!(search_hits(&storage, "demo channel"), 1);
+    assert_eq!(search_hits(&storage, "test"), 1);
+    assert_eq!(search_hits(&storage, "cat.png"), 0);
+    assert_eq!(search_hits(&storage, "picture"), 0);
+}
+
 #[test]
 fn reindex_rebuilds_missing_search_sidecars() {
     let dir = test_dir("reindex");
