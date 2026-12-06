@@ -1,9 +1,6 @@
 #![allow(dead_code)]
 
 use ndb::{NdbNote, NdbNoteBuf, TagElement};
-use secp256k1::XOnlyPublicKey;
-use secp256k1::schnorr::{self, Signature as SchnorrSignature};
-use sha2::{Digest, Sha256};
 
 use crate::nostr::{EventError, Kind};
 
@@ -97,67 +94,63 @@ pub(crate) fn from_ndb_note(bytes: &[u8]) -> Result<String, ndb::Error> {
     NdbNote::from_bytes(bytes)?.to_json_string()
 }
 
+/// Check the note's ID and BIP-340 signature with nostrwire.
 pub(crate) fn verify_note(note: &NdbNote<'_>) -> Result<(), EventError> {
-    let expected_id = compute_note_id(note)?;
-    if note.id() != &expected_id {
+    let kind = u16::try_from(note.kind())
+        .map_err(|_| EventError::InvalidJson(format!("kind {} exceeds 65535", note.kind())))?;
+    let created_at = i64::try_from(note.created_at()).map_err(|_| {
+        EventError::InvalidJson(format!("created_at {} is out of range", note.created_at()))
+    })?;
+    // The note was validated when it was built, so its tags can be read
+    // without checking each element again.
+    let trusted = note.as_trusted();
+    let tags = trusted
+        .tags()
+        .map(|tag| tag.elements().map(IdElement::from));
+    let id = nostrwire::event_id(note.pubkey(), created_at, kind, tags, trusted.content())
+        .ok_or_else(|| EventError::InvalidJson("a tag is empty".to_owned()))?;
+    if &id != note.id() {
         return Err(EventError::InvalidId);
     }
-
-    let pubkey = XOnlyPublicKey::from_byte_array(*note.pubkey())
-        .map_err(|_| EventError::InvalidPublicKey)?;
-    let signature = SchnorrSignature::from_byte_array(*note.sig());
-
-    schnorr::verify(&signature, &expected_id, &pubkey).map_err(|_| EventError::InvalidSignature)
-}
-
-fn compute_note_id(note: &NdbNote<'_>) -> Result<[u8; 32], EventError> {
-    let mut serialized = Vec::new();
-    serialized.push(b'[');
-    serialized.push(b'0');
-    serialized.push(b',');
-    write_json_string(&mut serialized, &hex::encode(note.pubkey()))?;
-    serialized.push(b',');
-    serialized.extend_from_slice(note.created_at().to_string().as_bytes());
-    serialized.push(b',');
-    serialized.extend_from_slice(note.kind().to_string().as_bytes());
-    serialized.push(b',');
-    serialized.push(b'[');
-
-    for (tag_index, tag) in note.tags().enumerate() {
-        let tag = tag.map_err(note_error_to_event_error)?;
-        if tag_index != 0 {
-            serialized.push(b',');
-        }
-        serialized.push(b'[');
-        for (elem_index, elem) in tag.elements().enumerate() {
-            let elem = elem.map_err(note_error_to_event_error)?;
-            if elem_index != 0 {
-                serialized.push(b',');
-            }
-            write_json_string(
-                &mut serialized,
-                &elem.to_json_string().map_err(note_error_to_event_error)?,
-            )?;
-        }
-        serialized.push(b']');
+    if !nostrwire::verify_signature(note.pubkey(), &id, note.sig()) {
+        return Err(EventError::InvalidSignature);
     }
-
-    serialized.push(b']');
-    serialized.push(b',');
-    write_json_string(
-        &mut serialized,
-        note.content().map_err(note_error_to_event_error)?,
-    )?;
-    serialized.push(b']');
-
-    let hash = Sha256::digest(&serialized);
-    let mut id = [0u8; 32];
-    id.copy_from_slice(&hash);
-    Ok(id)
+    Ok(())
 }
 
-fn write_json_string(out: &mut Vec<u8>, value: &str) -> Result<(), EventError> {
-    serde_json::to_writer(out, value).map_err(|err| EventError::InvalidJson(err.to_string()))
+/// A tag element as the string an event ID is computed over: ndb keeps
+/// 64-digit lowercase hex as 32 bytes, which this spells out again.
+enum IdElement<'a> {
+    Text(&'a str),
+    Hex([u8; 64]),
+}
+
+impl<'a> From<TagElement<'a>> for IdElement<'a> {
+    fn from(element: TagElement<'a>) -> Self {
+        match element {
+            TagElement::Text(text) => Self::Text(text),
+            TagElement::Id(id) => {
+                const DIGITS: &[u8; 16] = b"0123456789abcdef";
+                let mut hex = [0; 64];
+                for (pair, byte) in hex.as_chunks_mut::<2>().0.iter_mut().zip(id) {
+                    *pair = [
+                        DIGITS[usize::from(byte >> 4)],
+                        DIGITS[usize::from(byte & 15)],
+                    ];
+                }
+                Self::Hex(hex)
+            }
+        }
+    }
+}
+
+impl AsRef<str> for IdElement<'_> {
+    fn as_ref(&self) -> &str {
+        match self {
+            Self::Text(text) => text,
+            Self::Hex(hex) => std::str::from_utf8(hex).expect("hex digits are ASCII"),
+        }
+    }
 }
 
 fn note_error_to_event_error(err: ndb::Error) -> EventError {
@@ -243,8 +236,7 @@ pub(crate) fn note_deletion_ids(note: &NdbNote<'_>) -> Vec<[u8; 32]> {
         match value {
             TagElement::Id(id) => ids.push(*id),
             TagElement::Text(text) => {
-                let mut id = [0u8; 32];
-                if hex::decode_to_slice(text, &mut id).is_ok() {
+                if let Some(id) = nostrwire::hex::decode::<32>(text) {
                     ids.push(id);
                 }
             }
@@ -259,17 +251,12 @@ pub(crate) fn parse_a_tag(value: &str) -> Option<(u32, [u8; 32], &str)> {
     let kind = parts.next()?.parse::<u32>().ok()?;
     let pubkey_hex = parts.next()?;
     let d_tag = parts.next()?;
-    if pubkey_hex.len() != 64 {
-        return None;
-    }
-
-    let mut pubkey = [0u8; 32];
-    hex::decode_to_slice(pubkey_hex, &mut pubkey).ok()?;
+    let pubkey = nostrwire::hex::decode::<32>(pubkey_hex)?;
     Some((kind, pubkey, d_tag))
 }
 
 pub(crate) fn replace_deletion_hash(a_tag: &str) -> [u8; 32] {
-    Sha256::digest(a_tag.as_bytes()).into()
+    nostrwire::sha256(a_tag.as_bytes())
 }
 
 pub(crate) fn replace_deletion_hash_from_parts(
@@ -277,7 +264,12 @@ pub(crate) fn replace_deletion_hash_from_parts(
     pubkey: &[u8; 32],
     d_tag: &str,
 ) -> [u8; 32] {
-    replace_deletion_hash(&format!("{}:{}:{}", kind, hex::encode(pubkey), d_tag))
+    replace_deletion_hash(&format!(
+        "{}:{}:{}",
+        kind,
+        nostrwire::hex::encode(pubkey),
+        d_tag
+    ))
 }
 
 pub(crate) fn note_replace_deletion_hashes(note: &NdbNote<'_>) -> Vec<[u8; 32]> {
@@ -426,14 +418,9 @@ enum FilterTagValue {
 fn prepare_filter_tag_values(values: &[String]) -> Vec<FilterTagValue> {
     values
         .iter()
-        .map(|value| {
-            if value.len() == 64 {
-                let mut decoded = [0u8; 32];
-                if hex::decode_to_slice(value, &mut decoded).is_ok() {
-                    return FilterTagValue::Id(decoded);
-                }
-            }
-            FilterTagValue::Text(value.clone())
+        .map(|value| match nostrwire::hex::decode::<32>(value) {
+            Some(decoded) => FilterTagValue::Id(decoded),
+            None => FilterTagValue::Text(value.clone()),
         })
         .collect()
 }

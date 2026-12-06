@@ -8,7 +8,6 @@ use lmdb::{
     RoTransaction, Transaction, WriteFlags,
 };
 use ndb::{NdbNote, TagElement};
-use sha2::{Digest, Sha256};
 
 use super::{EventPacket, text};
 
@@ -475,15 +474,9 @@ fn parse_strfry_replace_deletion_key(bytes: &[u8]) -> Result<([u8; 32], u64), Bo
 }
 
 fn strfry_address_hash(key: &ReplaceableKey) -> [u8; 32] {
-    let mut hasher = Sha256::new();
-    hasher.update(key.kind.to_string());
-    hasher.update(b":");
-    hasher.update(hex_32(&key.pubkey));
-    hasher.update(b":");
-    if let Some(d) = &key.d {
-        hasher.update(d.as_bytes());
-    }
-    hasher.finalize().into()
+    let d = key.d.as_deref().unwrap_or_default();
+    let address = format!("{}:{}:{d}", key.kind, hex_32(&key.pubkey));
+    nostrwire::sha256(address.as_bytes())
 }
 
 fn winner_value(winner: &Winner) -> Vec<u8> {
@@ -515,4 +508,34 @@ fn hex_32(bytes: &[u8; 32]) -> String {
         out.push(HEX[(byte & 0x0f) as usize] as char);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ReplaceableKey, strfry_address_hash};
+    use crate::ndb_ext::replace_deletion_hash_from_parts;
+
+    // The keys of strfry's Event__replaceDeletion table, as Python's hashlib gives
+    // them, so existing databases keep matching.
+    #[test]
+    fn address_hashes_match_strfry_keys() {
+        let pubkey = [0xab; 32];
+        let addressable = "4f1b9afe450a9007511eda431bbb523efca0663a60d484d2a51c3be6aa73a7ba";
+        let replaceable = "9068851b6b4cfb31f8e7b1cd421a4a4266f46a08105b4fcb5d74426fc5ad3cea";
+        let key = |kind, d: Option<&str>| ReplaceableKey {
+            pubkey,
+            kind,
+            d: d.map(str::to_owned),
+        };
+        let hex = |hash: [u8; 32]| nostrwire::hex::encode(&hash);
+        assert_eq!(
+            hex(strfry_address_hash(&key(30023, Some("hello")))),
+            addressable
+        );
+        assert_eq!(hex(strfry_address_hash(&key(10000, None))), replaceable);
+        assert_eq!(
+            hex(replace_deletion_hash_from_parts(30023, &pubkey, "hello")),
+            addressable
+        );
+    }
 }

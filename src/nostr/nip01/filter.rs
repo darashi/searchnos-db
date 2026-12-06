@@ -1,10 +1,4 @@
-use std::collections::BTreeMap;
-
-use serde::de::Error as DeError;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
-use serde_json::Value;
-
-use super::{EventId, Kind, PublicKey, Timestamp};
+use super::{EventId, FilterError, Kind, PublicKey, Timestamp};
 
 #[derive(Debug, Clone, Default)]
 pub struct Filter {
@@ -16,27 +10,6 @@ pub struct Filter {
     pub limit: Option<usize>,
     pub search: Option<String>,
     pub generic_tags: Vec<(char, Vec<String>)>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct RawFilter {
-    #[serde(default)]
-    ids: Option<Vec<EventId>>,
-    #[serde(default)]
-    authors: Option<Vec<PublicKey>>,
-    #[serde(default)]
-    kinds: Option<Vec<Kind>>,
-    #[serde(default)]
-    since: Option<Timestamp>,
-    #[serde(default)]
-    until: Option<Timestamp>,
-    #[serde(default)]
-    limit: Option<usize>,
-    #[serde(default)]
-    search: Option<String>,
-    #[serde(default)]
-    #[serde(flatten)]
-    extra: BTreeMap<String, Value>,
 }
 
 impl Filter {
@@ -103,156 +76,140 @@ impl Filter {
         self
     }
 
-    pub fn from_value(value: Value) -> Result<Vec<Self>, serde_json::Error> {
-        match value {
-            Value::Array(values) => values
+    /// Parse a JSON array of filters, or a single filter object.
+    ///
+    /// Fields that NIP-01 and NIP-50 do not define are rejected: a misspelled
+    /// field would otherwise silently widen the query to everything.
+    pub fn from_json(text: &str) -> Result<Vec<Self>, FilterError> {
+        let filters: Vec<nostrwire::Filter> = if text.trim_start().starts_with('{') {
+            vec![nostrwire::Filter::from_json(text)?]
+        } else {
+            nostrwire::Filters::from_json(text)?.into_iter().collect()
+        };
+        if let Some((field, _)) = filters.iter().find_map(|filter| filter.extra.first()) {
+            return Err(FilterError::UnknownField(field.clone()));
+        }
+        Ok(filters.into_iter().map(Self::from).collect())
+    }
+
+    /// Encode filters as the JSON array that [`Filter::from_json`] parses.
+    #[cfg(test)]
+    pub fn to_json(filters: &[Self]) -> String {
+        filters
+            .iter()
+            .map(nostrwire::Filter::from)
+            .collect::<nostrwire::Filters>()
+            .to_json()
+    }
+}
+
+impl From<nostrwire::Filter> for Filter {
+    fn from(filter: nostrwire::Filter) -> Self {
+        Self {
+            ids: filter
+                .ids
+                .map(|ids| ids.into_iter().map(EventId::from).collect()),
+            authors: filter
+                .authors
+                .map(|authors| authors.into_iter().map(PublicKey::from_bytes).collect()),
+            kinds: filter
+                .kinds
+                .map(|kinds| kinds.into_iter().map(Kind::from_u16).collect()),
+            // created_at is unsigned, so a negative bound is the same as zero.
+            since: filter
+                .since
+                .map(|since| Timestamp::from_secs(since.max(0) as u64)),
+            until: filter
+                .until
+                .map(|until| Timestamp::from_secs(until.max(0) as u64)),
+            limit: filter
+                .limit
+                .map(|limit| usize::try_from(limit).unwrap_or(usize::MAX)),
+            search: filter.search,
+            generic_tags: filter
+                .tags
                 .into_iter()
-                .map(|value| match value {
-                    Value::Object(map) => Self::from_raw_map(map),
-                    other => Err(DeError::custom(format!(
-                        "each filter must be an object, got {other:?}"
-                    ))),
+                // An empty value list sets no condition.
+                .filter(|(_, values)| !values.is_empty())
+                .map(|(name, values)| {
+                    let name = name.as_str().chars().next().expect("a one-letter name");
+                    (name, values.into_iter().collect())
                 })
                 .collect(),
-            Value::Object(map) => Self::from_raw_map(map).map(|filter| vec![filter]),
-            other => Err(DeError::custom(format!(
-                "filters must be array or object, got {other:?}"
-            ))),
         }
     }
+}
 
-    fn from_raw_map(map: serde_json::Map<String, Value>) -> Result<Self, serde_json::Error> {
-        let raw: RawFilter = serde_json::from_value(Value::Object(map))?;
-        Self::from_raw(raw)
-    }
-
-    fn from_raw(raw: RawFilter) -> Result<Self, serde_json::Error> {
-        let mut filter = Filter {
-            ids: raw.ids,
-            authors: raw.authors,
-            kinds: raw.kinds,
-            since: raw.since,
-            until: raw.until,
-            limit: raw.limit,
-            search: raw.search,
-            generic_tags: Vec::new(),
-        };
-
-        for (key, val) in raw.extra {
-            if !key.starts_with('#') {
-                return Err(DeError::custom(format!("unsupported filter field: {key}")));
-            }
-            if key.len() != 2 {
-                return Err(DeError::custom(format!("invalid tag identifier: {key}")));
-            }
-            let mut chars = key.chars();
-            let _ = chars.next(); // '#'
-            let tag_char = chars.next().expect("validated length");
-            if !tag_char.is_ascii_alphabetic() {
-                return Err(DeError::custom(format!("invalid tag identifier: {key}")));
-            }
-            let values = match val {
-                Value::Array(items) => items
-                    .into_iter()
-                    .map(|item| match item {
-                        Value::String(s) => Ok(s),
-                        other => Err(DeError::custom(format!(
-                            "tag values must be strings, got {other:?}"
-                        ))),
-                    })
-                    .collect::<Result<Vec<String>, _>>()?,
-                Value::String(s) => vec![s],
-                other => {
-                    return Err(DeError::custom(format!(
-                        "tag values must be string array, got {other:?}"
-                    )));
-                }
-            };
-            if values.is_empty() {
-                continue;
-            }
-            if let Some((_, existing)) = filter
+#[cfg(test)]
+impl From<&Filter> for nostrwire::Filter {
+    fn from(filter: &Filter) -> Self {
+        Self {
+            ids: filter
+                .ids
+                .as_ref()
+                .map(|ids| ids.iter().map(|id| *id.as_bytes()).collect()),
+            authors: filter
+                .authors
+                .as_ref()
+                .map(|authors| authors.iter().map(|author| *author.as_bytes()).collect()),
+            kinds: filter
+                .kinds
+                .as_ref()
+                .map(|kinds| kinds.iter().map(|kind| kind.as_u16()).collect()),
+            tags: filter
                 .generic_tags
-                .iter_mut()
-                .find(|(candidate, _)| candidate == &tag_char)
-            {
-                existing.extend(values);
-            } else {
-                filter.generic_tags.push((tag_char, values));
-            }
-        }
-
-        Ok(filter)
-    }
-
-    fn to_raw(&self) -> RawFilter {
-        let mut extra = BTreeMap::new();
-        for (tag, values) in &self.generic_tags {
-            let key = format!("#{tag}");
-            let array = values
                 .iter()
-                .cloned()
-                .map(Value::String)
-                .collect::<Vec<Value>>();
-            extra.insert(key, Value::Array(array));
+                .map(|(name, values)| {
+                    let name = nostrwire::TagName::new(name.encode_utf8(&mut [0; 4]))
+                        .expect("a one-letter name");
+                    (name, values.iter().cloned().collect())
+                })
+                .collect(),
+            since: filter.since.map(|since| since.as_u64() as i64),
+            until: filter.until.map(|until| until.as_u64() as i64),
+            limit: filter.limit.map(|limit| limit as u64),
+            search: filter.search.clone(),
+            ..Self::default()
         }
-
-        RawFilter {
-            ids: self.ids.clone(),
-            authors: self.authors.clone(),
-            kinds: self.kinds.clone(),
-            since: self.since,
-            until: self.until,
-            limit: self.limit,
-            search: self.search.clone(),
-            extra,
-        }
-    }
-}
-
-impl Serialize for Filter {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        self.to_raw().serialize(serializer)
-    }
-}
-
-impl<'de> Deserialize<'de> for Filter {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let raw = RawFilter::deserialize(deserializer)?;
-        Self::from_raw(raw).map_err(|err| D::Error::custom(err.to_string()))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::Filter;
-    use serde_json::json;
+    use super::{Filter, FilterError};
 
     #[test]
-    fn rejects_unknown_property_in_object() {
-        let value = json!({
-            "ids": [],
-            "foo": "bar"
-        });
+    fn parses_an_array_or_a_single_object() {
+        let filters = Filter::from_json(r##"[{"kinds":[1]},{"#t":["rust"],"limit":2}]"##).unwrap();
+        assert_eq!(filters.len(), 2);
+        assert_eq!(
+            filters[1].generic_tags,
+            vec![('t', vec!["rust".to_string()])]
+        );
+        assert_eq!(filters[1].limit, Some(2));
 
-        let err = Filter::from_value(value).unwrap_err();
-        assert_eq!(err.to_string(), "unsupported filter field: foo");
+        let filters = Filter::from_json(r#"{"search":"nostr"}"#).unwrap();
+        assert_eq!(filters.len(), 1);
+        assert_eq!(filters[0].search.as_deref(), Some("nostr"));
     }
 
     #[test]
-    fn rejects_unknown_property_in_array() {
-        let value = json!([
-            { "authors": [] },
-            { "bar": [] }
-        ]);
+    fn rejects_unknown_fields_and_multi_letter_tags() {
+        for (json, field) in [
+            (r#"[{"kinds":[1]},{"foo":"bar"}]"#, "foo"),
+            (r##"{"#ab":["x"]}"##, "#ab"),
+            (r##"[{"#1":["x"]}]"##, "#1"),
+        ] {
+            assert!(
+                matches!(Filter::from_json(json), Err(FilterError::UnknownField(f)) if f == field),
+                "{json}"
+            );
+        }
+    }
 
-        let err = Filter::from_value(value).unwrap_err();
-        assert_eq!(err.to_string(), "unsupported filter field: bar");
+    #[test]
+    fn rejects_uppercase_ids() {
+        let upper = "AB".repeat(32);
+        assert!(Filter::from_json(&format!(r#"[{{"ids":["{upper}"]}}]"#)).is_err());
     }
 }

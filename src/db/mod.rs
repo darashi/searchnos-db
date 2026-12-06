@@ -1,8 +1,7 @@
 use crate::ndb_ext::{from_ndb_note, to_ndb_note_buf, verify_note};
-use crate::nostr::{EventError, Filter};
+use crate::nostr::{EventError, Filter, FilterError};
 pub use crate::storage::{CompactStats, ReindexProgress, ReindexProgressPhase, ReindexStats};
 use crate::storage::{DEFAULT_HOT_MAX_BYTES, Storage};
-use serde_json::{Map, Value};
 use std::error::Error;
 use std::io::{ErrorKind, Read, Write};
 use std::num::NonZeroUsize;
@@ -90,9 +89,7 @@ pub enum SearchnosDBError {
     #[error("failed to decode ndb event: {0}")]
     DecodeEvent(ndb::Error),
     #[error("failed to parse filters JSON: {0}")]
-    ParseFilters(#[from] serde_json::Error),
-    #[error("invalid tag query '{tag}': tag identifier must be a single character")]
-    InvalidTagQuery { tag: String },
+    ParseFilters(#[from] FilterError),
     #[error("event payload length exceeds u32: {0} bytes")]
     EventPayloadTooLarge(usize),
     #[error("batch state is poisoned")]
@@ -226,7 +223,7 @@ impl SearchnosDB {
     ) -> Result<(), SearchnosDBError> {
         let note = to_ndb_note_buf(&event_json).map_err(Self::note_json_error_to_db_error)?;
         let note_ref = note.as_ndb_note();
-        verify_note(&note_ref).map_err(SearchnosDBError::InvalidSignature)?;
+        verify_note(&note_ref).map_err(Self::verify_error)?;
         let bytes = note.into_bytes();
         self.storage
             .append_packet(&bytes)
@@ -473,7 +470,7 @@ impl SearchnosDB {
 
     fn insert_loaded_dump_record(&self, payload: &[u8]) -> Result<(), SearchnosDBError> {
         let note = ndb::NdbNote::from_bytes(payload).map_err(SearchnosDBError::DecodeEvent)?;
-        verify_note(&note).map_err(SearchnosDBError::InvalidSignature)?;
+        verify_note(&note).map_err(Self::verify_error)?;
         let event_json = note
             .to_json_string()
             .map_err(SearchnosDBError::DecodeEvent)?;
@@ -534,35 +531,7 @@ impl SearchnosDB {
     }
 
     fn parse_filters_json(filters_json: &str) -> Result<Vec<Filter>, SearchnosDBError> {
-        let value: Value = serde_json::from_str(filters_json)?;
-        Self::validate_tag_queries(&value)?;
-        Filter::from_value(value).map_err(SearchnosDBError::from)
-    }
-
-    fn validate_tag_queries(value: &Value) -> Result<(), SearchnosDBError> {
-        match value {
-            Value::Array(filters) => {
-                for filter in filters {
-                    if let Value::Object(map) = filter {
-                        Self::validate_tag_map(map)?;
-                    }
-                }
-            }
-            Value::Object(map) => Self::validate_tag_map(map)?,
-            _ => {}
-        }
-        Ok(())
-    }
-
-    fn validate_tag_map(map: &Map<String, Value>) -> Result<(), SearchnosDBError> {
-        for key in map.keys() {
-            if let Some(tag_key) = key.strip_prefix('#')
-                && tag_key.len() != 1
-            {
-                return Err(SearchnosDBError::InvalidTagQuery { tag: key.clone() });
-            }
-        }
-        Ok(())
+        Ok(Filter::from_json(filters_json)?)
     }
 
     fn read_dump_record_length<R: Read>(reader: &mut R) -> Result<Option<u32>, SearchnosDBError> {
@@ -598,6 +567,15 @@ impl SearchnosDB {
         }
     }
 
+    // A note that nostrwire cannot represent, such as one with an empty tag, is
+    // malformed rather than wrongly signed.
+    fn verify_error(err: EventError) -> SearchnosDBError {
+        match err {
+            EventError::InvalidJson(_) => SearchnosDBError::ParseEvent(err),
+            err => SearchnosDBError::InvalidSignature(err),
+        }
+    }
+
     fn is_load_record_error(err: &SearchnosDBError) -> bool {
         matches!(
             err,
@@ -625,12 +603,9 @@ impl Error for StopStreaming {}
 
 #[cfg(test)]
 mod tests {
-    use super::{InsertOptions, SearchnosDB, StreamItem, Subscription};
-    use crate::nostr::{
-        Event, Filter, JsonUtil, Timestamp,
-        test_utils::{EventBuilder, Keys},
-    };
-    use serde_json::to_string as to_json_string;
+    use super::{InsertOptions, SearchnosDB, SearchnosDBError, StreamItem, Subscription};
+    use crate::nostr::{EventError, FilterError};
+    use crate::nostr::{Filter, PublicKey};
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -670,13 +645,13 @@ mod tests {
     }
 
     fn subscribe(db: &Arc<SearchnosDB>, filters: &[Filter]) -> Subscription {
-        let json = to_json_string(filters).expect("failed to encode filters");
-        db.clone().subscribe(&json).expect("subscribe failed")
+        db.clone()
+            .subscribe(&Filter::to_json(filters))
+            .expect("subscribe failed")
     }
 
     fn query(db: &SearchnosDB, filters: &[Filter]) -> Vec<String> {
-        let json = to_json_string(filters).expect("failed to encode filters");
-        db.query(&json).expect("query failed")
+        db.query(&Filter::to_json(filters)).expect("query failed")
     }
 
     fn wait_for_next(subscription: &mut Subscription) -> Option<StreamItem> {
@@ -715,10 +690,25 @@ mod tests {
         }
     }
 
-    fn assert_next_event(subscription: &mut Subscription, expected: &Event) {
+    // Text notes signed by an independent implementation (libsecp256k1), with
+    // `created_at` 10, 20 and so on. The first five share an author.
+    const RUST: &str = r#"{"id":"ad164323b1324b2d2d1d3e7f8d7a66b92b5356d76c47b5410019615f748410e3","pubkey":"4fddd8695cc125dd4164178e7d0724d51e7d26abd18aba74313eea32c2a1fb78","created_at":10,"kind":1,"tags":[],"content":"rust language","sig":"e17e28fac1a3cbedff54ac9436958ad94666b78cf6e07377dd828118b5968ccf5be9231d4efe9028710c025f8328abc609b331579d2e2070776a2622dfb4b0da"}"#;
+    const NOSTR: &str = r#"{"id":"3f2b0b15e4c3d7aac1c8da93f87cda19784dab3a82b5b3a176e0a3976f38f9b0","pubkey":"4fddd8695cc125dd4164178e7d0724d51e7d26abd18aba74313eea32c2a1fb78","created_at":20,"kind":1,"tags":[],"content":"nostr relay","sig":"59ef6ad1574427284323af6ab276552499688866b3eb0f94426fa54712286673425049115479ec50d53039a09651f97fb1330bebb0892c932831fc59ea35caa6"}"#;
+    const RUST_NOSTR: &str = r#"{"id":"827fcc8d181d337db4f084e5d6dc63bf443cf185b12b6be43a1344f9c8961a41","pubkey":"4fddd8695cc125dd4164178e7d0724d51e7d26abd18aba74313eea32c2a1fb78","created_at":30,"kind":1,"tags":[],"content":"rust nostr","sig":"8eda5f93a0a4e4aeada8c87cbd0390439c681d5396ec320e8c65d4caf33c05810b08c3796d9ce90a5242664cf8973e9cc202f0551e889cc6c367c556399719bf"}"#;
+    const NEW_RUST: &str = r#"{"id":"3c7be8947b6285ec393102ba81f5707e8b8d63b9d6cc6d5e8d8b9353f0b75aad","pubkey":"4fddd8695cc125dd4164178e7d0724d51e7d26abd18aba74313eea32c2a1fb78","created_at":40,"kind":1,"tags":[],"content":"new rust event","sig":"246de4756e8cd1c34d052f08ca27f7bd999aa9000e67fb69c6d8f20c37fbe6015760aab4dcdecaadddb9b8e5276f0a9e66ac247d913d906826a4f28dde258653"}"#;
+    const BACKFILLED: &str = r#"{"id":"55f6183669061d11507c8af1f795788383258274585d7beeda9223aa9bb8c105","pubkey":"4fddd8695cc125dd4164178e7d0724d51e7d26abd18aba74313eea32c2a1fb78","created_at":50,"kind":1,"tags":[],"content":"backfilled event","sig":"fa4c394a493fcec09b1a7b06296c7eedde90c7dae2428f7c2349a1317e759ea90479933fb9fe36f1a1a68b815b069c75e43c6ab356fc154d08b16fcf59e3ea6f"}"#;
+    const SUPPRESSED: &str = r#"{"id":"000154d4f84918de74a2e0478420e731115bc69585c84271eed3db099a2fb88f","pubkey":"98a1f54986414d5f4a38555e2bff1f49af2154fb7440669c613947bff6448c47","created_at":60,"kind":1,"tags":[],"content":"suppressed","sig":"2aa4cd9e3010c0a7e9f2623cc182ed65753fafc70319b1edd89c986ba2694b89ad7eeef916d3ad8b15d270a324ae94327aa66562ca129d9d998216873e61fa59"}"#;
+    const OTHER: &str = r#"{"id":"6fb79d19f7fb98784e4e818aa0cb5bed539ebc4d4d92b52f87968dde33dbed5c","pubkey":"ba5153a2267f15c132ec1aa760979d54b54956986026bb6bf9591c83e38aa214","created_at":70,"kind":1,"tags":[],"content":"other","sig":"204332c026bfbbdc5e2787a2475e8f20d655f84f45541ae34c028fc373c45914419e6d2d88d560298add65484a6b58cb986d738ae4eea49f443cdf640e24b5c6"}"#;
+
+    fn author(event: &str) -> PublicKey {
+        let event = nostrwire::Event::from_json(event).expect("fixture parses");
+        PublicKey::from_bytes(event.pubkey)
+    }
+
+    fn assert_next_event(subscription: &mut Subscription, expected: &str) {
         assert_eq!(
             wait_for_next(subscription),
-            Some(StreamItem::Event(expected.as_json()))
+            Some(StreamItem::Event(expected.to_owned()))
         );
     }
 
@@ -736,22 +726,9 @@ mod tests {
     #[test]
     fn subscriptions_handle_distinct_search_terms_and_continue_with_live_events() {
         let (_dir, db) = open_test_db();
-        let keys = Keys::generate();
-        let rust = EventBuilder::text_note("rust language")
-            .custom_created_at(Timestamp::from_secs(10))
-            .sign_with_keys(&keys)
-            .expect("failed to sign rust event");
-        let nostr = EventBuilder::text_note("nostr relay")
-            .custom_created_at(Timestamp::from_secs(20))
-            .sign_with_keys(&keys)
-            .expect("failed to sign nostr event");
-        let both = EventBuilder::text_note("rust nostr")
-            .custom_created_at(Timestamp::from_secs(30))
-            .sign_with_keys(&keys)
-            .expect("failed to sign combined event");
-        for event in [&rust, &nostr, &both] {
+        for event in [RUST, NOSTR, RUST_NOSTR] {
             db.insert_event_json(
-                &event.as_json(),
+                event,
                 InsertOptions {
                     notify_subscribers: false,
                 },
@@ -764,36 +741,28 @@ mod tests {
 
         assert_eq!(
             snapshot_events(&mut rust_subscription),
-            vec![both.as_json(), rust.as_json()]
+            vec![RUST_NOSTR, RUST]
         );
         assert_eq!(
             snapshot_events(&mut nostr_subscription),
-            vec![both.as_json(), nostr.as_json()]
+            vec![RUST_NOSTR, NOSTR]
         );
 
-        let live = EventBuilder::text_note("new rust event")
-            .custom_created_at(Timestamp::from_secs(40))
-            .sign_with_keys(&keys)
-            .expect("failed to sign live event");
-        db.insert_event_json(&live.as_json(), InsertOptions::default())
+        db.insert_event_json(NEW_RUST, InsertOptions::default())
             .expect("live insert failed");
-        assert_next_event(&mut rust_subscription, &live);
+        assert_next_event(&mut rust_subscription, NEW_RUST);
         assert_no_live_item(&mut nostr_subscription);
     }
 
     #[test]
     fn insert_event_json_can_store_without_live_notification() {
         let (_dir, db) = open_test_db();
-        let keys = Keys::generate();
-        let event = EventBuilder::text_note("backfilled event")
-            .sign_with_keys(&keys)
-            .expect("failed to sign event");
-        let filters = vec![Filter::new().author(keys.public_key())];
+        let filters = vec![Filter::new().author(author(BACKFILLED))];
         let mut subscription = subscribe(&db, &filters);
         wait_for_eose(&mut subscription);
 
         db.insert_event_json(
-            &event.as_json(),
+            BACKFILLED,
             InsertOptions {
                 notify_subscribers: false,
             },
@@ -801,30 +770,22 @@ mod tests {
         .expect("insert failed");
 
         assert_no_live_item(&mut subscription);
-        assert_eq!(query(&db, &filters), vec![event.as_json()]);
+        assert_eq!(query(&db, &filters), vec![BACKFILLED]);
 
         let mut new_subscription = subscribe(&db, &filters);
-        assert_next_event(&mut new_subscription, &event);
+        assert_next_event(&mut new_subscription, BACKFILLED);
         assert_eq!(wait_for_next(&mut new_subscription), Some(StreamItem::Eose));
     }
 
     #[test]
     fn suppressed_insert_does_not_unregister_non_matching_subscriptions() {
         let (_dir, db) = open_test_db();
-        let matching_keys = Keys::generate();
-        let other_keys = Keys::generate();
-        let suppressed_event = EventBuilder::text_note("suppressed")
-            .sign_with_keys(&matching_keys)
-            .expect("failed to sign suppressed event");
-        let other_event = EventBuilder::text_note("other")
-            .sign_with_keys(&other_keys)
-            .expect("failed to sign other event");
-        let other_filters = vec![Filter::new().author(other_keys.public_key())];
+        let other_filters = vec![Filter::new().author(author(OTHER))];
         let mut other_subscription = subscribe(&db, &other_filters);
         wait_for_eose(&mut other_subscription);
 
         db.insert_event_json(
-            &suppressed_event.as_json(),
+            SUPPRESSED,
             InsertOptions {
                 notify_subscribers: false,
             },
@@ -832,8 +793,57 @@ mod tests {
         .expect("suppressed insert failed");
         assert_no_live_item(&mut other_subscription);
 
-        db.insert_event_json(&other_event.as_json(), InsertOptions::default())
+        db.insert_event_json(OTHER, InsertOptions::default())
             .expect("other insert failed");
-        assert_next_event(&mut other_subscription, &other_event);
+        assert_next_event(&mut other_subscription, OTHER);
+    }
+
+    #[test]
+    fn insert_rejects_a_tampered_event() {
+        let (_dir, db) = open_test_db();
+        let tampered = RUST.replace("rust language", "rust languages");
+        assert!(matches!(
+            db.insert_event_json(&tampered, InsertOptions::default()),
+            Err(SearchnosDBError::InvalidSignature(EventError::InvalidId))
+        ));
+        let bad_sig = RUST.replace("\"sig\":\"e17e", "\"sig\":\"f17e");
+        assert!(matches!(
+            db.insert_event_json(&bad_sig, InsertOptions::default()),
+            Err(SearchnosDBError::InvalidSignature(
+                EventError::InvalidSignature
+            ))
+        ));
+    }
+
+    #[test]
+    fn query_rejects_unknown_filter_fields() {
+        let (_dir, db) = open_test_db();
+        assert!(matches!(
+            db.query(r#"[{"kinds":[1]},{"foo":"bar"}]"#),
+            Err(SearchnosDBError::ParseFilters(FilterError::UnknownField(f))) if f == "foo"
+        ));
+        let known = r##"[{"ids":[],"authors":[],"kinds":[1],"since":0,"until":1,"limit":1,"search":"x","#t":["rust"],"#T":["Rust"]}]"##;
+        assert!(db.query(known).is_ok());
+    }
+
+    #[test]
+    fn insert_rejects_notes_that_nostrwire_cannot_represent() {
+        let (_dir, db) = open_test_db();
+        for (kind, tags, expected) in [
+            (1, r#"[["t","rust"],[]]"#, "empty"),
+            (70_000, "[]", "65535"),
+        ] {
+            let json = format!(
+                r#"{{"id":"{}","pubkey":"{}","created_at":1,"kind":{kind},"tags":{tags},"content":"","sig":"{}"}}"#,
+                "00".repeat(32),
+                "11".repeat(32),
+                "22".repeat(64),
+            );
+            let result = db.insert_event_json(&json, InsertOptions::default());
+            let Err(SearchnosDBError::ParseEvent(EventError::InvalidJson(message))) = result else {
+                panic!("kind {kind}, tags {tags}: {result:?}");
+            };
+            assert!(message.contains(expected), "{message}");
+        }
     }
 }

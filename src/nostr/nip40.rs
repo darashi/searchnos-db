@@ -3,28 +3,7 @@
 
 use ndb::{NdbNote, TagElement};
 
-use super::Event;
 use crate::ndb_ext::tag_text;
-
-/// Read the expiration timestamp from a raw `nostr::Event` if present.
-pub fn extract_event_expiration(event: &Event) -> Option<u64> {
-    for tag in event.tags.iter() {
-        let Some(name) = tag.first() else {
-            continue;
-        };
-        if name != "expiration" {
-            continue;
-        }
-        let Some(timestamp) = tag.get(1) else {
-            continue;
-        };
-        if let Ok(value) = timestamp.parse::<u64>() {
-            return Some(value);
-        }
-    }
-
-    None
-}
 
 /// Read the expiration timestamp from an encoded `ndb` note if present.
 pub fn extract_note_expiration(note: &NdbNote<'_>) -> Option<u64> {

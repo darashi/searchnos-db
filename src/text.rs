@@ -5,47 +5,8 @@ use std::collections::HashMap;
 use ndb::NdbNote;
 
 use crate::ndb_ext::tag_text;
-#[cfg(test)]
-use crate::nostr::Event;
 use crate::nostr::Kind;
 use unicode_normalization::UnicodeNormalization;
-
-/// Extract event text with kind-specific handling to support normalized content.
-#[cfg(test)]
-pub fn extract_text(event: &Event) -> String {
-    match event.kind {
-        Kind::Metadata => {
-            let content: HashMap<String, String> =
-                serde_json::from_str(&event.content).unwrap_or_default();
-            content
-                .values()
-                .map(|value| value.to_owned())
-                .collect::<Vec<String>>()
-                .join(" ")
-        }
-        Kind::LongFormTextNote => {
-            let mut items = Vec::with_capacity(1 + event.tags.len());
-            items.push(event.content.clone());
-
-            for tag in event.tags.iter() {
-                let Some(name) = tag.first() else {
-                    continue;
-                };
-                let Some(value) = tag.get(1) else {
-                    continue;
-                };
-                match name.as_str() {
-                    "title" | "Title" => items.push(value.to_owned()),
-                    "summary" | "Summary" => items.push(value.to_owned()),
-                    _ => {}
-                }
-            }
-
-            items.join(" ")
-        }
-        _ => event.content.clone(),
-    }
-}
 
 /// Extract event text from an encoded note with kind-specific handling.
 pub(crate) fn extract_note_text(note: &NdbNote<'_>) -> Result<String, ndb::Error> {
@@ -124,26 +85,27 @@ pub(crate) fn normalize_note_content(note: &NdbNote<'_>) -> Result<String, ndb::
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::nostr::Metadata;
-    use crate::nostr::test_utils::{EventBuilder, Keys};
+    use ndb::NdbNoteBuf;
 
-    fn title_tag(value: &str) -> Vec<String> {
-        vec!["title".to_string(), value.to_string()]
-    }
-
-    fn summary_tag(value: &str) -> Vec<String> {
-        vec!["summary".to_string(), value.to_string()]
+    // Text extraction reads no ID or signature, so the note need not be signed.
+    fn extract(kind: u32, tags: &str, content: &str) -> String {
+        let json = format!(
+            r#"{{"id":"{}","pubkey":"{}","created_at":1,"kind":{kind},"tags":{tags},"content":{content},"sig":"{}"}}"#,
+            "00".repeat(32),
+            "11".repeat(32),
+            "22".repeat(64),
+        );
+        let note = NdbNoteBuf::from_json(&json).expect("note parses");
+        extract_note_text(&note.as_ndb_note()).expect("text extracts")
     }
 
     #[test]
     fn extract_text_from_metadata_collects_field_values() {
-        let keys = Keys::generate();
-        let metadata = Metadata::new().display_name("Alice").about("Rustacean");
-        let event = EventBuilder::metadata(&metadata)
-            .sign_with_keys(&keys)
-            .expect("failed to sign metadata event");
-
-        let extracted = extract_text(&event);
+        let extracted = extract(
+            0,
+            "[]",
+            r#""{\"display_name\":\"Alice\",\"about\":\"Rustacean\"}""#,
+        );
 
         assert!(extracted.contains("Alice"));
         assert!(extracted.contains("Rustacean"));
@@ -151,14 +113,11 @@ mod tests {
 
     #[test]
     fn extract_text_from_long_form_includes_title_and_summary() {
-        let keys = Keys::generate();
-        let event = EventBuilder::long_form_text_note("Body text")
-            .tag(title_tag("Article Title"))
-            .tag(summary_tag("Concise summary"))
-            .sign_with_keys(&keys)
-            .expect("failed to sign long-form event");
-
-        let extracted = extract_text(&event);
+        let extracted = extract(
+            30_023,
+            r#"[["title","Article Title"],["summary","Concise summary"]]"#,
+            r#""Body text""#,
+        );
 
         assert!(extracted.contains("Body text"));
         assert!(extracted.contains("Article Title"));
