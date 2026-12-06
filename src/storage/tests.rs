@@ -1466,6 +1466,20 @@ fn note_with(
     NdbNoteBuf::from_json(&json).unwrap().into_bytes()
 }
 
+#[test]
+fn storage_lock_admits_one_opener_at_a_time() {
+    let dir = test_dir("storage-lock");
+    fs::create_dir_all(&dir).unwrap();
+    let storage = Storage::open_at(&dir, u64::MAX).unwrap();
+    let err = Storage::open_at(&dir, u64::MAX)
+        .err()
+        .expect("second open must fail");
+    assert!(err.to_string().contains("lock storage"), "{err}");
+    drop(storage);
+    drop(Storage::open_at(&dir, u64::MAX).unwrap());
+    fs::remove_dir_all(&dir).unwrap();
+}
+
 fn test_dir(name: &str) -> PathBuf {
     let unique = SystemTime::now()
         .duration_since(UNIX_EPOCH)

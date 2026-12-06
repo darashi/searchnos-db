@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use fs2::FileExt;
 use tracing::info;
 
 use crate::nostr::Filter;
@@ -467,7 +466,7 @@ fn acquire_storage_lock(storage_dir: &Path) -> Result<File, Box<dyn Error>> {
         .write(true)
         .open(&lock_path)
         .map_err(|err| error_with_path("open storage lock", &lock_path, err))?;
-    file.try_lock_exclusive()
+    file.try_lock()
         .map_err(|err| error_with_path("lock storage", &lock_path, err))?;
     Ok(file)
 }

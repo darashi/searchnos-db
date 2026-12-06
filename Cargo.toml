@@ -3,20 +3,29 @@ name = "searchnos-db"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = ["cli"]
+# The command-line tool; turn it off when using only the library.
+cli = ["dep:clap", "dep:indicatif"]
+
+[[bin]]
+name = "searchnos-db"
+path = "src/main.rs"
+required-features = ["cli"]
+
 [dependencies]
 lmdb = "0.8.0"
 thiserror = "2.0.16"
 ndb = { package = "ndb-note-rs", git = "https://github.com/darashi/ndb-note-rs" }
 nostrwire = { git = "https://github.com/darashi/nostrwire" }
-indicatif = "0.18.0"
+indicatif = { version = "0.18.0", optional = true }
 lmdb-sys = "0.8.0"
-clap = { version = "4.5.4", features = ["derive"] }
+clap = { version = "4.5.4", features = ["derive"], optional = true }
 unicode-normalization = "0.1.23"
 serde_json = "1.0"
 memchr = "2.8"
 aho-corasick = "1"
 memmap2 = "0.9"
-tracing = "0.1"
-fs2 = "0.4"
+tracing = { version = "0.1", default-features = false, features = ["std"] }
 futures-core = "0.3"
 tokio = { version = "1", features = ["sync"] }
