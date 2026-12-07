@@ -119,13 +119,24 @@ impl PurgePolicy {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum PurgeSpecError {
-    #[error("provide at least one purge specification")]
     NoSpecs,
-    #[error("invalid purge specification '{spec}': {reason}")]
     InvalidSpec { spec: String, reason: String },
 }
+
+impl std::fmt::Display for PurgeSpecError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NoSpecs => f.write_str("provide at least one purge specification"),
+            Self::InvalidSpec { spec, reason } => {
+                write!(f, "invalid purge specification '{spec}': {reason}")
+            }
+        }
+    }
+}
+
+impl std::error::Error for PurgeSpecError {}
 
 impl PurgeSpecError {
     fn invalid(spec: &str, reason: impl Into<String>) -> Self {

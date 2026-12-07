@@ -74,28 +74,75 @@ pub struct SearchnosDB {
     max_limit: Option<usize>,
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug)]
 pub enum SearchnosDBError {
-    #[error("failed to access storage: {0}")]
     Storage(String),
-    #[error("failed to read or write data: {0}")]
-    Io(#[from] std::io::Error),
-    #[error("failed to parse nostr event JSON: {0}")]
-    ParseEvent(#[from] EventError),
-    #[error("invalid event signature: {0}")]
+    Io(std::io::Error),
+    ParseEvent(EventError),
     InvalidSignature(EventError),
-    #[error("failed to convert event to ndb bytes: {0}")]
-    EncodeEvent(#[from] ndb::Error),
-    #[error("failed to decode ndb event: {0}")]
+    EncodeEvent(ndb::Error),
     DecodeEvent(ndb::Error),
-    #[error("failed to parse filters JSON: {0}")]
-    ParseFilters(#[from] FilterError),
-    #[error("event payload length exceeds u32: {0} bytes")]
+    ParseFilters(FilterError),
     EventPayloadTooLarge(usize),
-    #[error("batch state is poisoned")]
     BatchStatePoisoned,
-    #[error("subscription snapshot batch worker stopped")]
     SnapshotBatchWorkerStopped,
+}
+
+impl std::fmt::Display for SearchnosDBError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Storage(message) => write!(f, "failed to access storage: {message}"),
+            Self::Io(err) => write!(f, "failed to read or write data: {err}"),
+            Self::ParseEvent(err) => write!(f, "failed to parse nostr event JSON: {err}"),
+            Self::InvalidSignature(err) => write!(f, "invalid event signature: {err}"),
+            Self::EncodeEvent(err) => write!(f, "failed to convert event to ndb bytes: {err}"),
+            Self::DecodeEvent(err) => write!(f, "failed to decode ndb event: {err}"),
+            Self::ParseFilters(err) => write!(f, "failed to parse filters JSON: {err}"),
+            Self::EventPayloadTooLarge(len) => {
+                write!(f, "event payload length exceeds u32: {len} bytes")
+            }
+            Self::BatchStatePoisoned => f.write_str("batch state is poisoned"),
+            Self::SnapshotBatchWorkerStopped => {
+                f.write_str("subscription snapshot batch worker stopped")
+            }
+        }
+    }
+}
+
+impl Error for SearchnosDBError {
+    fn source(&self) -> Option<&(dyn Error + 'static)> {
+        match self {
+            Self::Io(err) => Some(err),
+            Self::ParseEvent(err) => Some(err),
+            Self::EncodeEvent(err) => Some(err),
+            Self::ParseFilters(err) => Some(err),
+            _ => None,
+        }
+    }
+}
+
+impl From<std::io::Error> for SearchnosDBError {
+    fn from(err: std::io::Error) -> Self {
+        Self::Io(err)
+    }
+}
+
+impl From<EventError> for SearchnosDBError {
+    fn from(err: EventError) -> Self {
+        Self::ParseEvent(err)
+    }
+}
+
+impl From<ndb::Error> for SearchnosDBError {
+    fn from(err: ndb::Error) -> Self {
+        Self::EncodeEvent(err)
+    }
+}
+
+impl From<FilterError> for SearchnosDBError {
+    fn from(err: FilterError) -> Self {
+        Self::ParseFilters(err)
+    }
 }
 
 #[derive(Debug, Clone)]
