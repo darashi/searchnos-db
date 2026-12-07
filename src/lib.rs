@@ -8,7 +8,6 @@ mod ndb_ext;
 )]
 mod nostr;
 mod storage;
-mod text;
 
 pub use db::{
     CompactStats, DatabaseStats, DumpProgress, FilterStats, InsertOptions, LoadProgress,

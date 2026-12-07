@@ -223,3 +223,18 @@ fn update_hash(hash: &mut u64, bytes: &[u8]) {
         *hash = hash.wrapping_mul(FNV_PRIME);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn normalize_search_text_applies_nfkc_lowercase_and_collapses_spaces() {
+        assert_eq!(normalize_search_text("ＷＯＷ！"), "wow!");
+        assert_eq!(normalize_search_text("ｶﾀｶﾅ"), "カタカナ");
+        assert_eq!(
+            normalize_search_text("  Hello\u{3000}\n World  "),
+            "hello world"
+        );
+    }
+}

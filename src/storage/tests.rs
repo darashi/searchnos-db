@@ -1018,20 +1018,27 @@ fn query_search_ignores_non_string_kind_0_metadata_values() {
     let dir = test_dir("query-search-kind0-non-string");
     let storage = Storage::open_at(&dir, 1000).unwrap();
 
-    storage
-        .append_packet(&note_with(
-            "00",
-            "aa",
-            10,
-            0,
-            "[]",
-            r#"{"name":"Alice","ignored":["Tokyo"]}"#,
-        ))
-        .unwrap();
+    let event = note_with(
+        "00",
+        "aa",
+        10,
+        0,
+        "[]",
+        r#"{"name":"Alice","ignored":["Tokyo"],"bot":true,"age":30,"extra":{"city":"Osaka"},"none":null}"#,
+    );
+    storage.append_packet(&event).unwrap();
 
+    for query in ["tokyo", "osaka", "true", "30"] {
+        assert_eq!(
+            storage.query(&[Filter::new().search(query)]).unwrap(),
+            Vec::<Vec<u8>>::new(),
+            "{query}"
+        );
+    }
+    // The string fields beside them are still indexed.
     assert_eq!(
-        storage.query(&[Filter::new().search("tokyo")]).unwrap(),
-        Vec::<Vec<u8>>::new()
+        storage.query(&[Filter::new().search("alice")]).unwrap(),
+        vec![event]
     );
 }
 
