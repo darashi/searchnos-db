@@ -392,6 +392,21 @@ fn ids_query_stops_once_every_id_is_found() {
 }
 
 #[test]
+fn append_succeeds_when_rotating_the_full_hot_file_fails() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = test_dir("rotate-fails");
+    let storage = Storage::open_at(&dir, 1).unwrap();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+    let event = note("00", 10);
+    let result = storage.append_packet(&event);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+    result.unwrap();
+    assert_eq!(storage.query(&[Filter::new()]).unwrap(), vec![event]);
+}
+
+#[test]
 fn compact_can_be_requested_before_hot_reaches_size_limit() {
     let dir = test_dir("manual-compact");
     let hot_path = dir.join("hot.events");

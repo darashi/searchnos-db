@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::nostr::Filter;
 
@@ -56,6 +56,10 @@ pub(crate) struct HotState {
 }
 
 impl HotState {
+    pub(crate) fn block_appends(&mut self) {
+        self.write_failed = true;
+    }
+
     fn append_with_rollback(
         &mut self,
         write: impl FnOnce(&mut File) -> io::Result<()>,
@@ -201,11 +205,13 @@ impl HotEvents {
                 .compare_exchange(false, true, AtomicOrdering::AcqRel, AtomicOrdering::Acquire)
                 .is_ok()
             {
+                // The packet is already written, so a failed rotation is
+                // retried by a later append instead of failing this one.
                 match self.rotate_hot_for_compaction(&mut state) {
                     Ok(compact_path) => self.spawn_compaction(compact_path, hot_bytes),
                     Err(err) => {
                         self.compact_running.store(false, AtomicOrdering::Release);
-                        return Err(err);
+                        warn!(%err, hot_bytes, "failed to rotate the hot events file for compaction");
                     }
                 }
             } else {
@@ -347,10 +353,12 @@ impl HotEvents {
                 compact_path,
                 hot_bytes,
             };
-            std::thread::Builder::new()
+            if let Err(err) = std::thread::Builder::new()
                 .name("searchnos-compact".to_owned())
                 .spawn(move || run_compaction_queue(context))
-                .expect("spawn hot events compaction thread");
+            {
+                self.compaction_thread_failed(err);
+            }
         }
     }
 
@@ -381,11 +389,21 @@ impl HotEvents {
 
         #[cfg(not(test))]
         {
-            std::thread::Builder::new()
+            if let Err(err) = std::thread::Builder::new()
                 .name("searchnos-compact".to_owned())
                 .spawn(move || run_pending_compaction_queue(context))
-                .expect("spawn hot events compaction thread");
+            {
+                self.compaction_thread_failed(err);
+            }
         }
+    }
+
+    /// The compacting files stay registered, so queries still read them and
+    /// the next compaction or reopen picks them up.
+    #[cfg(not(test))]
+    fn compaction_thread_failed(&self, err: io::Error) {
+        tracing::error!(%err, "failed to spawn hot events compaction thread");
+        self.compact_running.store(false, AtomicOrdering::Release);
     }
 
     fn compacting_paths_snapshot(&self) -> Result<Vec<PathBuf>, Box<dyn Error>> {

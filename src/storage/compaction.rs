@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::Instant;
 
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use super::event::{EventPacket, error_with_path, read_event_packet, read_event_packets_from_path};
 use super::partition::{compacting_hot_path, partition_path, tmp_partition_path};
@@ -197,6 +197,28 @@ pub(crate) fn rotate_hot_for_compaction(
     state.file.flush()?;
     let compact_path = compacting_hot_path(path);
     fs::rename(path, &compact_path)?;
+    // From here the events live in the compacting file, so register it for
+    // queries and compaction even if a new hot file cannot be opened.
+    compacting_paths
+        .lock()
+        .map_err(|err| io::Error::other(err.to_string()))?
+        .push(compact_path.clone());
+    if let Err(err) = open_new_hot_file(path, searchable_kinds, state) {
+        error!(
+            path = %path.display(),
+            %err,
+            "failed to open a new hot events file; appends are blocked until storage is reopened"
+        );
+        state.block_appends();
+    }
+    Ok(compact_path)
+}
+
+fn open_new_hot_file(
+    path: &Path,
+    searchable_kinds: Option<&[u32]>,
+    state: &mut HotState,
+) -> io::Result<()> {
     state.file = OpenOptions::new()
         .create(true)
         .read(true)
@@ -205,11 +227,7 @@ pub(crate) fn rotate_hot_for_compaction(
     state.hot_search_index = empty_search_index(searchable_kinds);
     remove_file_if_exists(search_index_path(path))?;
     state.file.seek(SeekFrom::End(0))?;
-    compacting_paths
-        .lock()
-        .map_err(|err| io::Error::other(err.to_string()))?
-        .push(compact_path.clone());
-    Ok(compact_path)
+    Ok(())
 }
 
 pub(crate) fn compact_hot_file(
