@@ -788,6 +788,34 @@ fn query_hides_event_deleted_by_same_pubkey() {
 }
 
 #[test]
+fn deletion_with_non_ascii_64_byte_tag_values_does_not_break_storage() {
+    let dir = test_dir("query-delete-non-ascii");
+    let storage = Storage::open_at(&dir, 1).unwrap();
+
+    let value = format!("a\u{e9}{}", "a".repeat(61));
+    assert_eq!(value.len(), 64);
+    let target = note_with("00", "aa", 10, 1, "[]", "target");
+    let deletion = note_with(
+        "11",
+        "aa",
+        20,
+        5,
+        &format!(r#"[["e","{value}"],["a","30023:{value}:d"]]"#),
+        "delete",
+    );
+    storage.append_packet(&target).unwrap();
+    storage.append_packet(&deletion).unwrap();
+
+    let search = [Filter::new().kind(Kind::from(1u16)).search("target")];
+    assert_eq!(storage.query(&search).unwrap(), vec![target.clone()]);
+    storage.compact().unwrap();
+    drop(storage);
+
+    let storage = Storage::open_at(&dir, 1).unwrap();
+    assert_eq!(storage.query(&search).unwrap(), vec![target]);
+}
+
+#[test]
 fn query_does_not_hide_event_deleted_by_different_pubkey() {
     let dir = test_dir("query-delete-e-other-pubkey");
     let storage = Storage::open_at(&dir, 1).unwrap();
