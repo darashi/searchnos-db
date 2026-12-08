@@ -48,7 +48,6 @@ Included:
 - Event append and query through the local storage layer.
 - Search sidecar creation during compaction.
 - Reindex implementation inside `src/storage`.
-- Storage-level negentropy item collection: `(created_at, event_id)` values for a Unix day.
 
 Not currently implemented by the CLI:
 

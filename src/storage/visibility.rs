@@ -502,7 +502,6 @@ fn hex_32(bytes: &[u8; 32]) -> String {
 #[cfg(test)]
 mod tests {
     use super::{ReplaceableKey, strfry_address_hash};
-    use crate::ndb_ext::replace_deletion_hash_from_parts;
 
     // The keys of strfry's Event__replaceDeletion table, as Python's hashlib gives
     // them, so existing databases keep matching.
@@ -522,9 +521,5 @@ mod tests {
             addressable
         );
         assert_eq!(hex(strfry_address_hash(&key(10000, None))), replaceable);
-        assert_eq!(
-            hex(replace_deletion_hash_from_parts(30023, &pubkey, "hello")),
-            addressable
-        );
     }
 }

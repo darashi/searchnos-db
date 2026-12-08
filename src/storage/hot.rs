@@ -11,6 +11,7 @@ use tracing::info;
 
 use crate::nostr::Filter;
 
+use super::CompactStats;
 use super::compaction::{
     CompactionContext, compact_hot_file, rotate_hot_for_compaction, run_compaction_queue,
     run_one_compaction, run_pending_compaction_queue,
@@ -18,7 +19,7 @@ use super::compaction::{
 use super::event::{
     EventPacket, error_with_path, read_event_packets, read_event_packets_from_path,
 };
-use super::partition::{orphaned_compacting_hot_paths, partition_path};
+use super::partition::orphaned_compacting_hot_paths;
 use super::recovery::recover_hot_events;
 use super::search::{
     SearchIndex, append_to_search_index, build_search_index, remove_file_if_exists,
@@ -27,9 +28,7 @@ use super::search::{
 use super::sidecar_queue::SidecarUpdateQueue;
 use super::text;
 use super::visibility::{VisibilityStore, visibility_store_path};
-use super::{CompactStats, NegentropyItem};
 
-const DEFAULT_STORAGE_DIR: &str = "data";
 const HOT_EVENTS_FILE: &str = "hot.events";
 const STORAGE_LOCK_FILE: &str = "storage.lock";
 const PARTITIONS_DIR: &str = "partitions";
@@ -81,19 +80,6 @@ impl HotState {
 }
 
 impl HotEvents {
-    pub(crate) fn open(
-        max_bytes: u64,
-        compact_workers: Option<NonZeroUsize>,
-        searchable_kinds: Option<&[u32]>,
-    ) -> Result<Self, Box<dyn Error>> {
-        Self::open_at_with_searchable_kinds(
-            DEFAULT_STORAGE_DIR,
-            max_bytes,
-            compact_workers,
-            searchable_kinds,
-        )
-    }
-
     #[cfg(test)]
     pub(crate) fn open_at(
         storage_dir: impl Into<PathBuf>,
@@ -434,26 +420,6 @@ impl HotEvents {
             let search_index = build_search_index(&packets, self.searchable_kinds.as_deref())?;
             Ok((packets, search_index))
         }
-    }
-
-    pub(crate) fn negentropy_items_for_unix_day(
-        &self,
-        unix_day: u64,
-    ) -> Result<Vec<NegentropyItem>, Box<dyn Error>> {
-        let mut items = Vec::new();
-        for packet in read_event_packets_from_path(&partition_path(&self.partitions_dir, unix_day))?
-        {
-            items.push((packet.created_at, packet.id));
-        }
-        let (hot_packets, _) = self.hot_snapshot()?;
-        for packet in hot_packets {
-            if packet.unix_day() == unix_day {
-                items.push((packet.created_at, packet.id));
-            }
-        }
-        items.sort_unstable();
-        items.dedup_by_key(|(_, id)| *id);
-        Ok(items)
     }
 }
 

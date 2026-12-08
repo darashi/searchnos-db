@@ -16,7 +16,10 @@ impl Filter {
     pub fn new() -> Self {
         Self::default()
     }
+}
 
+#[cfg(test)]
+impl Filter {
     pub fn id(mut self, id: EventId) -> Self {
         self.ids.get_or_insert_with(Vec::new).push(id);
         self
@@ -75,7 +78,9 @@ impl Filter {
         }
         self
     }
+}
 
+impl Filter {
     /// Parse a JSON array of filters, or a single filter object.
     ///
     /// Fields that NIP-01 and NIP-50 do not define are rejected: a misspelled

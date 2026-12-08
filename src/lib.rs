@@ -1,11 +1,6 @@
 pub mod db;
 mod ndb_ext;
-#[allow(
-    dead_code,
-    unused_imports,
-    clippy::enum_variant_names,
-    clippy::wrong_self_convention
-)]
+#[allow(clippy::enum_variant_names, clippy::wrong_self_convention)]
 mod nostr;
 mod storage;
 

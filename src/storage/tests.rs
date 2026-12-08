@@ -377,11 +377,11 @@ fn query_matches_nip01_filter_fields() {
     storage.append_packet(&other).unwrap();
 
     let filter = Filter::new()
-        .author(PublicKey::from_byte_array([0xbb; 32]))
+        .author(PublicKey::from_bytes([0xbb; 32]))
         .kind(Kind::from(1u16))
         .since(Timestamp::from_secs(20))
         .until(Timestamp::from_secs(20))
-        .event(EventId::from_byte_array([0xcc; 32]))
+        .event(EventId::from([0xcc; 32]))
         .search("NOSTR");
 
     assert_eq!(storage.query(&[filter]).unwrap(), vec![matching]);
@@ -446,9 +446,9 @@ fn query_matches_any_filter_and_deduplicates_results() {
     storage.append_packet(&second).unwrap();
 
     let filters = [
-        Filter::new().author(PublicKey::from_byte_array([0xaa; 32])),
+        Filter::new().author(PublicKey::from_bytes([0xaa; 32])),
         Filter::new().kind(Kind::from(2u16)),
-        Filter::new().id(EventId::from_byte_array([0x11; 32])),
+        Filter::new().id(EventId::from([0x11; 32])),
     ];
 
     assert_eq!(storage.query(&filters).unwrap(), vec![second, first]);
@@ -470,7 +470,7 @@ fn query_applies_limit_per_filter_before_or_deduplication() {
 
     let filters = [
         Filter::new()
-            .author(PublicKey::from_byte_array([0xaa; 32]))
+            .author(PublicKey::from_bytes([0xaa; 32]))
             .limit(1),
         Filter::new().kind(Kind::from(2u16)).limit(2),
     ];

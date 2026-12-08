@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 use std::error::Error;
 use std::num::NonZeroUsize;
 use std::path::PathBuf;
@@ -32,23 +30,12 @@ const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
 pub const DEFAULT_HOT_MAX_BYTES: u64 = 1024 * 1024;
-pub type NegentropyItem = (u64, [u8; 32]);
 
 pub struct Storage {
     hot_events: HotEvents,
 }
 
 impl Storage {
-    pub fn open(
-        hot_max_bytes: u64,
-        compact_workers: Option<NonZeroUsize>,
-        searchable_kinds: Option<&[u32]>,
-    ) -> Result<Self, Box<dyn Error>> {
-        Ok(Self {
-            hot_events: HotEvents::open(hot_max_bytes, compact_workers, searchable_kinds)?,
-        })
-    }
-
     pub fn append_packet(&self, data: &[u8]) -> Result<(), Box<dyn Error>> {
         self.hot_events.append_packet(data)
     }
@@ -95,17 +82,12 @@ impl Storage {
         self.hot_events.packet_matches_filter(data, filter)
     }
 
-    pub fn negentropy_items_for_unix_day(
-        &self,
-        unix_day: u64,
-    ) -> Result<Vec<NegentropyItem>, Box<dyn Error>> {
-        self.hot_events.negentropy_items_for_unix_day(unix_day)
-    }
-
+    #[cfg(test)]
     pub fn reindex(&self) -> Result<ReindexStats, Box<dyn Error>> {
         self.reindex_with_progress(false, |_| {})
     }
 
+    #[cfg(test)]
     pub fn reindex_all(&self) -> Result<ReindexStats, Box<dyn Error>> {
         self.reindex_with_progress(true, |_| {})
     }
@@ -118,6 +100,7 @@ impl Storage {
         self.hot_events.reindex(force, progress)
     }
 
+    #[cfg(test)]
     pub fn open_at(
         storage_dir: impl Into<PathBuf>,
         hot_max_bytes: u64,
