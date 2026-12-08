@@ -541,6 +541,45 @@ fn batched_query_matches_independent_queries_across_search_terms_and_filters() {
 }
 
 #[test]
+fn search_matches_single_character_inside_a_word_after_compaction() {
+    let dir = test_dir("search-single-character");
+    let storage = Storage::open_at(&dir, 1).unwrap();
+
+    let cat = note_with("00", "aa", 20, 1, "[]", "猫が好き");
+    let hello = note_with("11", "aa", 10, 1, "[]", "hello world");
+    storage.append_packet(&cat).unwrap();
+    storage.append_packet(&hello).unwrap();
+    storage.compact().unwrap();
+
+    let queries = [
+        vec![Filter::new().search("猫")],
+        vec![Filter::new().search("h")],
+    ];
+    let expected = vec![vec![cat], vec![hello]];
+    let actual = queries
+        .iter()
+        .map(|filters| storage.query(filters).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(actual, expected);
+
+    let query_slices = queries.iter().map(Vec::as_slice).collect::<Vec<_>>();
+    let mut batched = vec![Vec::new(); queries.len()];
+    storage
+        .query_streaming_batch(
+            &query_slices,
+            |_| true,
+            |packet, query_indexes| {
+                for query_index in query_indexes {
+                    batched[*query_index].push(packet.clone());
+                }
+                Ok(Vec::new())
+            },
+        )
+        .unwrap();
+    assert_eq!(batched, expected);
+}
+
+#[test]
 fn batched_query_stops_inactive_query_without_affecting_others() {
     let dir = test_dir("batched-query-inactive");
     let storage = Storage::open_at(&dir, 1).unwrap();
