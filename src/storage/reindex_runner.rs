@@ -34,7 +34,10 @@ impl HotEvents {
     ) -> Result<ReindexStats, Box<dyn Error>> {
         let mut stats = ReindexStats::default();
 
-        let partition_paths = partition_event_paths(&self.partitions_dir)?;
+        let partition_paths = partition_event_paths(&self.partitions_dir)?
+            .into_iter()
+            .map(|(_, path)| path)
+            .collect::<Vec<_>>();
         let file_total = partition_paths.len() as u64;
         let mut reindex_jobs = Vec::new();
         let mut last_plan_log = Instant::now();

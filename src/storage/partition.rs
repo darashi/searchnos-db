@@ -5,11 +5,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::event::error_with_path;
-
 static COMPACTION_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-pub(crate) fn partition_event_paths(partitions_dir: &Path) -> Result<Vec<PathBuf>, Box<dyn Error>> {
+/// The `<unix-day>.events` files in `partitions_dir`, newest first. Other
+/// files, including `.events` files with other names, are skipped.
+pub(crate) fn partition_event_paths(
+    partitions_dir: &Path,
+) -> Result<Vec<(u64, PathBuf)>, Box<dyn Error>> {
     let entries = match fs::read_dir(partitions_dir) {
         Ok(entries) => entries,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -19,22 +21,20 @@ pub(crate) fn partition_event_paths(partitions_dir: &Path) -> Result<Vec<PathBuf
     let mut paths = Vec::new();
     for entry in entries {
         let path = entry?.path();
-        if path.extension().and_then(|value| value.to_str()) == Some("events") {
-            let unix_day = partition_day_from_event_path(&path)
-                .map_err(|err| error_with_path("parse partition day", &path, err))?;
-            paths.push((unix_day, path));
+        if path.extension().and_then(|value| value.to_str()) != Some("events") {
+            continue;
         }
+        let Some(Ok(unix_day)) = path
+            .file_stem()
+            .and_then(|value| value.to_str())
+            .map(str::parse::<u64>)
+        else {
+            continue;
+        };
+        paths.push((unix_day, path));
     }
     paths.sort_by_key(|(unix_day, _)| std::cmp::Reverse(*unix_day));
-    Ok(paths.into_iter().map(|(_, path)| path).collect())
-}
-
-fn partition_day_from_event_path(path: &Path) -> Result<u64, Box<dyn Error>> {
-    let file_stem = path
-        .file_stem()
-        .and_then(|value| value.to_str())
-        .ok_or("missing partition file stem")?;
-    Ok(file_stem.parse()?)
+    Ok(paths)
 }
 
 pub(crate) fn compacting_hot_path(hot_path: &Path) -> PathBuf {

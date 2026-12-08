@@ -1,11 +1,10 @@
 use std::cmp::Ordering;
 use std::error::Error;
-use std::fs;
-use std::io;
 use std::path::Path;
 
 use super::SECONDS_PER_DAY;
 use super::event::EventPacket;
+use super::partition::partition_event_paths;
 use super::search::{SearchIndex, search_candidate_indexes};
 use super::text;
 use super::visibility::{VisibilityIndex, VisibilityStore};
@@ -15,32 +14,11 @@ pub(crate) fn partition_days(
     partitions_dir: &Path,
     filter: &Filter,
 ) -> Result<Vec<u64>, Box<dyn Error>> {
-    let mut days = Vec::new();
-    match fs::read_dir(partitions_dir) {
-        Ok(entries) => {
-            for entry in entries {
-                let entry = entry?;
-                let path = entry.path();
-                if path.extension().and_then(|value| value.to_str()) != Some("events") {
-                    continue;
-                }
-                let Some(stem) = path.file_stem().and_then(|value| value.to_str()) else {
-                    continue;
-                };
-                let Ok(day) = stem.parse::<u64>() else {
-                    continue;
-                };
-                if partition_day_overlaps_filter(day, filter) {
-                    days.push(day);
-                }
-            }
-        }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
-        Err(err) => return Err(err.into()),
-    }
-
-    days.sort_unstable_by(|a, b| b.cmp(a));
-    Ok(days)
+    Ok(partition_event_paths(partitions_dir)?
+        .into_iter()
+        .map(|(day, _)| day)
+        .filter(|day| partition_day_overlaps_filter(*day, filter))
+        .collect())
 }
 
 pub(crate) fn partition_day_overlaps_filter(unix_day: u64, filter: &Filter) -> bool {

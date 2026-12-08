@@ -337,6 +337,36 @@ fn compact_writes_each_event_once() {
 }
 
 #[test]
+fn queries_and_reindex_skip_events_files_that_are_not_partitions() {
+    let dir = test_dir("stray-events-file");
+    let storage = Storage::open_at(&dir, 1 << 20).unwrap();
+    let event = note_with("00", "aa", 10, 1, "[]", "kept");
+    storage.append_packet(&event).unwrap();
+    storage.compact().unwrap();
+    fs::write(
+        dir.join("partitions").join("backup.events"),
+        b"not a partition",
+    )
+    .unwrap();
+
+    let filters = [Filter::new().search("kept")];
+    assert_eq!(storage.query(&filters).unwrap(), vec![event.clone()]);
+    let mut batched = Vec::new();
+    storage
+        .query_streaming_batch(
+            &[filters.as_slice()],
+            |_| true,
+            |packet, _| {
+                batched.push(packet);
+                Ok(Vec::new())
+            },
+        )
+        .unwrap();
+    assert_eq!(batched, vec![event]);
+    storage.reindex_all().unwrap();
+}
+
+#[test]
 fn compact_can_be_requested_before_hot_reaches_size_limit() {
     let dir = test_dir("manual-compact");
     let hot_path = dir.join("hot.events");
@@ -371,9 +401,9 @@ fn partition_event_paths_orders_newest_first() {
     assert_eq!(
         partition_event_paths(&partitions_dir).unwrap(),
         vec![
-            partition_path(&partitions_dir, 10),
-            partition_path(&partitions_dir, 2),
-            partition_path(&partitions_dir, 1),
+            (10, partition_path(&partitions_dir, 10)),
+            (2, partition_path(&partitions_dir, 2)),
+            (1, partition_path(&partitions_dir, 1)),
         ]
     );
 }

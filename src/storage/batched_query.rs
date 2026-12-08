@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fs::File;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Instant;
 
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, MatchKind};
@@ -175,10 +175,9 @@ impl HotEvents {
                 .push((index, packet));
         }
 
-        let mut partition_by_day = BTreeMap::<u64, PathBuf>::new();
-        for path in partition_event_paths(&self.partitions_dir)? {
-            partition_by_day.insert(partition_day(&path)?, path);
-        }
+        let partition_by_day = partition_event_paths(&self.partitions_dir)?
+            .into_iter()
+            .collect::<BTreeMap<_, _>>();
         let mut days = partition_by_day.keys().copied().collect::<BTreeSet<_>>();
         days.extend(hot_by_day.keys().copied());
 
@@ -620,13 +619,6 @@ fn emit_candidate(
         }
     }
     Ok(())
-}
-
-fn partition_day(path: &Path) -> Result<u64, Box<dyn Error>> {
-    path.file_stem()
-        .and_then(|value| value.to_str())
-        .ok_or_else(|| "missing partition file stem".into())
-        .and_then(|value| value.parse().map_err(Into::into))
 }
 
 #[cfg(test)]
