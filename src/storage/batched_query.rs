@@ -13,7 +13,7 @@ use crate::nostr::Filter;
 use super::event::{EventPacket, error_with_path, read_event_packet};
 use super::hot::HotEvents;
 use super::partition::partition_event_paths;
-use super::query::{compare_packets, partition_day_overlaps_filter};
+use super::query::{compare_packets, effective_limit, partition_day_overlaps_filter};
 use super::search::{
     SearchIndex, read_event_packet_at, read_search_bloom_for_events, read_search_index_for_events,
     remove_file_if_exists, search_index_path,
@@ -396,7 +396,7 @@ fn build_filter_states<'a>(
             states.push(BatchedFilterState {
                 query_index,
                 filter,
-                remaining: filter.limit,
+                remaining: effective_limit(filter),
                 search_group,
             });
         }

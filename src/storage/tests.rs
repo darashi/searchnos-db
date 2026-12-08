@@ -367,6 +367,31 @@ fn queries_and_reindex_skip_events_files_that_are_not_partitions() {
 }
 
 #[test]
+fn ids_query_stops_once_every_id_is_found() {
+    let dir = test_dir("ids-query-stops");
+    let storage = Storage::open_at(&dir, 1 << 20).unwrap();
+    let event = note("00", SECONDS_PER_DAY + 10);
+    storage.append_packet(&event).unwrap();
+    storage.compact().unwrap();
+    fs::write(partition_path(&dir.join("partitions"), 0), b"corrupt").unwrap();
+
+    let filters = [Filter::new().id(EventId::from([0; 32]))];
+    assert_eq!(storage.query(&filters).unwrap(), vec![event.clone()]);
+    let mut batched = Vec::new();
+    storage
+        .query_streaming_batch(
+            &[filters.as_slice()],
+            |_| true,
+            |packet, _| {
+                batched.push(packet);
+                Ok(Vec::new())
+            },
+        )
+        .unwrap();
+    assert_eq!(batched, vec![event]);
+}
+
+#[test]
 fn compact_can_be_requested_before_hot_reaches_size_limit() {
     let dir = test_dir("manual-compact");
     let hot_path = dir.join("hot.events");

@@ -12,8 +12,8 @@ use super::event::{EventPacket, error_with_path};
 use super::hot::HotEvents;
 use super::partition::partition_path;
 use super::query::{
-    filter_has_search_terms, partition_days, query_packets_with_index, retain_visible_packets,
-    sort_packets,
+    effective_limit, filter_has_search_terms, partition_days, query_packets_with_index,
+    retain_visible_packets, sort_packets,
 };
 use super::search::{remove_file_if_exists, search_bloom_may_match, search_index_path};
 use super::visibility::VisibilityIndex;
@@ -63,7 +63,7 @@ impl HotEvents {
 
             states.push(StreamingFilterState {
                 filter,
-                remaining: filter.limit,
+                remaining: effective_limit(filter),
                 has_search_terms,
                 hot_by_day,
                 partition_days: partition_days.into_iter().collect(),

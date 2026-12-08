@@ -21,6 +21,17 @@ pub(crate) fn partition_days(
         .collect())
 }
 
+/// The filter's limit, lowered to the number of ids it lists: each id matches
+/// at most one event, so a scan can stop once that many have been found.
+pub(crate) fn effective_limit(filter: &Filter) -> Option<usize> {
+    match &filter.ids {
+        Some(ids) if !ids.is_empty() => {
+            Some(filter.limit.map_or(ids.len(), |limit| limit.min(ids.len())))
+        }
+        _ => filter.limit,
+    }
+}
+
 pub(crate) fn partition_day_overlaps_filter(unix_day: u64, filter: &Filter) -> bool {
     let day_start = unix_day.saturating_mul(SECONDS_PER_DAY);
     let day_end = day_start.saturating_add(SECONDS_PER_DAY - 1);
