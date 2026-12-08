@@ -670,7 +670,7 @@ pub(crate) fn tmp_search_index_path(path: &Path) -> PathBuf {
     tmp_path
 }
 
-fn sync_parent_dir(path: &Path) -> io::Result<()> {
+pub(crate) fn sync_parent_dir(path: &Path) -> io::Result<()> {
     match path.parent() {
         Some(parent) => File::open(parent)?.sync_all(),
         None => Ok(()),

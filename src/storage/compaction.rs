@@ -16,7 +16,7 @@ use super::partition::{compacting_hot_path, partition_path, tmp_partition_path};
 use super::query::compare_packets;
 use super::search::{
     SearchIndex, append_to_search_index, empty_search_index, remove_file_if_exists,
-    search_index_path, tmp_search_index_path, write_built_search_index,
+    search_index_path, sync_parent_dir, tmp_search_index_path, write_built_search_index,
 };
 use super::sidecar_queue::SidecarUpdateQueue;
 use super::visibility::{VisibilityStore, VisibilitySummary};
@@ -139,7 +139,9 @@ pub(crate) fn run_one_compaction(
             if let Ok(mut paths) = context.compacting_paths.lock() {
                 paths.retain(|path| path != &context.compact_path);
             }
-            if let Err(err) = fs::remove_file(&context.compact_path) {
+            if let Err(err) = fs::remove_file(&context.compact_path)
+                .and_then(|()| sync_parent_dir(&context.compact_path))
+            {
                 warn!(
                     path = %context.compact_path.display(),
                     %err,
@@ -319,6 +321,8 @@ fn merge_packets_into_partition(
 
     let mut search_index = empty_search_index(searchable_kinds);
     let mut visibility_summary = VisibilitySummary::default();
+    // Both inputs are in compare_packets order, so copies of one event are adjacent.
+    let mut last_id = None;
     loop {
         let take_new = match (existing_packet.as_ref(), new_packets.peek()) {
             (Some(existing), Some(new)) => compare_packets(existing, new).is_gt(),
@@ -327,31 +331,29 @@ fn merge_packets_into_partition(
             (None, None) => break,
         };
 
-        if take_new {
-            let packet = new_packets.next().expect("new packet is present");
-            write_merged_packet(
-                &mut tmp_partition,
-                &mut search_index,
-                &mut visibility_summary,
-                &packet,
-                searchable_kinds,
-            )?;
+        let packet = if take_new {
+            new_packets.next().expect("new packet is present")
         } else {
             let packet = existing_packet.take().expect("existing packet is present");
-            write_merged_packet(
-                &mut tmp_partition,
-                &mut search_index,
-                &mut visibility_summary,
-                &packet,
-                searchable_kinds,
-            )?;
             existing_packet = read_event_packet(
                 existing_partition
                     .as_mut()
                     .expect("existing partition is open"),
             )
             .map_err(|err| error_with_path("read events", partition_path, err))?;
+            packet
+        };
+        if last_id == Some(packet.id) {
+            continue;
         }
+        last_id = Some(packet.id);
+        write_merged_packet(
+            &mut tmp_partition,
+            &mut search_index,
+            &mut visibility_summary,
+            &packet,
+            searchable_kinds,
+        )?;
     }
 
     tmp_partition.sync_all()?;
@@ -359,6 +361,7 @@ fn merge_packets_into_partition(
     write_built_search_index(&tmp_search_path, &search_index)?;
     fs::rename(&tmp_path, partition_path)?;
     fs::rename(&tmp_search_path, search_path)?;
+    sync_parent_dir(partition_path)?;
     visibility_store.merge_summary(&visibility_summary)?;
     Ok(())
 }
