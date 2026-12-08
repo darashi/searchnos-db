@@ -46,6 +46,10 @@ struct SearchMatcher {
     generation: u32,
 }
 
+/// A partition's events file and the sidecar checked against it, if the
+/// sidecar is needed, and which search groups its Bloom filter leaves enabled.
+type PartitionSearch = (Option<(File, SearchIndex)>, Vec<bool>);
+
 struct Candidate {
     packet: EventPacket,
     search_groups: Vec<usize>,
@@ -204,8 +208,7 @@ impl HotEvents {
             };
             hot_candidates.sort_by(|a, b| compare_packets(&a.packet, &b.packet));
 
-            let (search_index, enabled_groups) = if let Some(path) = partition_by_day.get(&unix_day)
-            {
+            let (indexed, enabled_groups) = if let Some(path) = partition_by_day.get(&unix_day) {
                 let (search_index, enabled_groups) =
                     if requested_groups.iter().any(|requested| *requested) {
                         self.read_batched_search_index(
@@ -221,8 +224,9 @@ impl HotEvents {
             } else {
                 (None, requested_groups.clone())
             };
+            let (events, search_index) = indexed.unzip();
             let mut partition_source = match partition_by_day.get(&unix_day) {
-                Some(path) => PartitionCandidateSource::open(path, search_index.as_ref())?,
+                Some(path) => PartitionCandidateSource::open(path, events, search_index.as_ref())?,
                 None => PartitionCandidateSource::Empty,
             };
             let mut hot_candidates = hot_candidates.into_iter().peekable();
@@ -302,7 +306,7 @@ impl HotEvents {
         groups: &[SearchGroup],
         requested_groups: &[bool],
         stats: &mut BatchedQueryStats,
-    ) -> Result<(Option<SearchIndex>, Vec<bool>), Box<dyn Error>> {
+    ) -> Result<PartitionSearch, Box<dyn Error>> {
         let search_path = search_index_path(path);
         if !search_path.exists() {
             stats.missing_search_sidecars += 1;
@@ -464,8 +468,12 @@ fn hot_candidates(
 }
 
 impl<'a> PartitionCandidateSource<'a> {
-    fn open(path: &Path, search_index: Option<&'a SearchIndex>) -> Result<Self, Box<dyn Error>> {
-        let file = match File::open(path) {
+    fn open(
+        path: &Path,
+        events: Option<File>,
+        search_index: Option<&'a SearchIndex>,
+    ) -> Result<Self, Box<dyn Error>> {
+        let file = match events.map_or_else(|| File::open(path), Ok) {
             Ok(file) => file,
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Self::Empty),
             Err(err) => return Err(error_with_path("open events", path, err)),
@@ -532,7 +540,7 @@ fn read_batched_search_index_once(
     groups: &[SearchGroup],
     requested_groups: &[bool],
     stats: &mut BatchedQueryStats,
-) -> Result<(Option<SearchIndex>, Vec<bool>), Box<dyn Error>> {
+) -> Result<PartitionSearch, Box<dyn Error>> {
     let bloom = read_search_bloom_for_events(path, searchable_kinds)?;
     let mut enabled_groups = requested_groups.to_vec();
     for (group_index, enabled) in enabled_groups.iter_mut().enumerate() {
@@ -545,9 +553,9 @@ fn read_batched_search_index_once(
         return Ok((None, enabled_groups));
     }
 
-    let index = read_search_index_for_events(path, searchable_kinds)?;
+    let indexed = read_search_index_for_events(path, searchable_kinds)?;
     stats.searched_partitions += 1;
-    Ok((Some(index), enabled_groups))
+    Ok((Some(indexed), enabled_groups))
 }
 
 fn emit_candidate(

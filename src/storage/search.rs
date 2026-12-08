@@ -358,14 +358,20 @@ pub(crate) fn write_built_search_index(
     )
 }
 
+/// Open the events file, then read its sidecar and check it against that open
+/// file, so a compaction that renames both between the two reads cannot pair
+/// the index with the other version of the events.
 pub(crate) fn read_search_index_for_events(
     events_path: &Path,
     searchable_kinds: Option<&[u32]>,
-) -> Result<SearchIndex, Box<dyn Error>> {
+) -> Result<(File, SearchIndex), Box<dyn Error>> {
     let expected_searchable_kinds_hash = text::searchable_kinds_hash(searchable_kinds);
     let search_path = search_index_path(events_path);
-
-    read_search_index_trusted(events_path, &search_path, expected_searchable_kinds_hash)
+    let events = File::open(events_path)?;
+    let events_len = events.metadata()?.len();
+    let index =
+        read_search_index_trusted(events_len, &search_path, expected_searchable_kinds_hash)?;
+    Ok((events, index))
 }
 
 pub(crate) fn search_sidecar_is_current(
@@ -409,12 +415,12 @@ pub(crate) fn read_search_index(
 }
 
 fn read_search_index_trusted(
-    events_path: &Path,
+    events_len: u64,
     path: &Path,
     expected_searchable_kinds_hash: u64,
 ) -> Result<SearchIndex, Box<dyn Error>> {
     let index = read_search_index_inner(path, None, expected_searchable_kinds_hash)?;
-    if index.fingerprint.bytes != std::fs::metadata(events_path)?.len() {
+    if index.fingerprint.bytes != events_len {
         return Err("search index packet length mismatch".into());
     }
     Ok(index)

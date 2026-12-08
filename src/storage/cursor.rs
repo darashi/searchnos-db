@@ -70,7 +70,7 @@ impl PacketCursor {
         visibility_store: &Arc<VisibilityStore>,
     ) -> Result<Option<Self>, Box<dyn Error>> {
         if filter_has_search_terms(filter) {
-            let index = read_search_index_for_events(path, searchable_kinds)
+            let (file, index) = read_search_index_for_events(path, searchable_kinds)
                 .map_err(|err| error_with_path("read search index for events", path, err))?;
             let search_terms = filter
                 .search
@@ -79,7 +79,6 @@ impl PacketCursor {
             if search_terms.is_empty() || index.record_count() == 0 {
                 return Ok(None);
             }
-            let file = File::open(path).map_err(|err| error_with_path("open events", path, err))?;
             return Ok(Some(Self {
                 source: PacketCursorSource::PartitionSearch {
                     file,
