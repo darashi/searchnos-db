@@ -409,7 +409,7 @@ fn first_d_tag(data: &[u8]) -> Option<String> {
 fn parse_address_tag(value: &str) -> Option<ReplaceableKey> {
     let mut parts = value.splitn(3, ':');
     let kind = parts.next()?.parse::<u32>().ok()?;
-    let pubkey = hex_to_32(parts.next()?)?;
+    let pubkey = nostrwire::hex::decode::<32>(parts.next()?)?;
     let d = parts.next().unwrap_or_default().to_owned();
     Some(ReplaceableKey {
         pubkey,
@@ -423,19 +423,8 @@ fn parse_address_tag(value: &str) -> Option<ReplaceableKey> {
 }
 
 fn tag_value_to_id(value: TagElement<'_>) -> Result<Option<[u8; 32]>, Box<dyn Error>> {
-    Ok(hex_to_32(&text::tag_element_to_string(value)?))
-}
-
-fn hex_to_32(value: &str) -> Option<[u8; 32]> {
-    if value.len() != 64 {
-        return None;
-    }
-
-    let mut bytes = [0; 32];
-    for index in 0..32 {
-        bytes[index] = u8::from_str_radix(&value[index * 2..index * 2 + 2], 16).ok()?;
-    }
-    Some(bytes)
+    let value = text::tag_element_to_string(value)?;
+    Ok(nostrwire::hex::decode::<32>(&value))
 }
 
 fn strfry_replace_key(key: &ReplaceableKey) -> Vec<u8> {
