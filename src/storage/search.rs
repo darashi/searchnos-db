@@ -726,12 +726,10 @@ fn insert_search_bloom_text_grams(bits: &mut [u8], text: &[u8]) {
 }
 
 fn insert_search_bloom_term_grams(bits: &mut [u8], term: &str) {
-    let mut char_count = 0;
     let mut previous_start = None;
     let mut previous_previous_start = None;
 
     for (start, ch) in term.char_indices() {
-        char_count += 1;
         let end = start + ch.len_utf8();
         if let Some(previous_start) = previous_start {
             insert_bloom_gram(bits, &term.as_bytes()[previous_start..end]);
@@ -741,10 +739,6 @@ fn insert_search_bloom_term_grams(bits: &mut [u8], term: &str) {
         }
         previous_previous_start = previous_start;
         previous_start = Some(start);
-    }
-
-    if char_count == 1 {
-        insert_bloom_gram(bits, term.as_bytes());
     }
 }
 
@@ -780,13 +774,6 @@ fn search_bloom_query_grams(query: &str) -> Vec<String> {
 
 fn append_search_bloom_grams(term: &str, grams: &mut Vec<String>) {
     let chars = term.chars().collect::<Vec<_>>();
-    if chars.is_empty() {
-        return;
-    }
-    if chars.len() == 1 {
-        grams.push(chars[0].to_string());
-        return;
-    }
     for window in chars.windows(2) {
         grams.push(window.iter().collect());
     }
