@@ -17,7 +17,6 @@ pub use purge_policy::{PurgePolicy, PurgeSpecError};
 pub use subscription::{StreamItem, Subscription};
 
 const DUMP_LENGTH_PREFIX_BYTES: u64 = std::mem::size_of::<u32>() as u64;
-const LOAD_BATCH_SIZE: usize = 1024;
 
 #[derive(Debug, Clone)]
 pub struct SearchnosDBOptions {
@@ -187,12 +186,6 @@ pub struct FilterStats {
     pub post_processing_duration: Duration,
     pub matched_event_count: usize,
     pub candidate_count: usize,
-}
-
-struct LoadedDumpRecord {
-    payload: Vec<u8>,
-    progress: LoadProgress,
-    payload_offset: u64,
 }
 
 impl SearchnosDB {
@@ -450,47 +443,28 @@ impl SearchnosDB {
         let mut count = 0u64;
         let mut bytes_read = 0u64;
 
-        loop {
-            let mut batch = Vec::with_capacity(LOAD_BATCH_SIZE);
-            for _ in 0..LOAD_BATCH_SIZE {
-                let Some(len) = Self::read_dump_record_length(&mut reader)? else {
-                    break;
-                };
-                bytes_read += DUMP_LENGTH_PREFIX_BYTES;
+        while let Some(len) = Self::read_dump_record_length(&mut reader)? {
+            bytes_read += DUMP_LENGTH_PREFIX_BYTES;
+            let payload_offset = bytes_read;
+            let mut payload = vec![0u8; len as usize];
+            reader.read_exact(&mut payload)?;
+            bytes_read += u64::from(len);
+            count += 1;
 
-                let payload_offset = bytes_read;
-                let mut payload = vec![0u8; len as usize];
-                reader.read_exact(&mut payload)?;
-                bytes_read += u64::from(len);
-                count += 1;
-
-                batch.push(LoadedDumpRecord {
-                    payload,
-                    progress: LoadProgress {
-                        events_loaded: count,
-                        bytes_read,
-                    },
-                    payload_offset,
-                });
-            }
-
-            if batch.is_empty() {
-                break;
-            }
-
-            for record in batch {
-                match self.insert_loaded_dump_record(&record.payload) {
-                    Ok(()) => on_progress(record.progress),
-                    Err(err) if Self::is_load_record_error(&err) => {
-                        eprintln!(
-                            "warning: skipping dump record {} at payload offset {}: {}",
-                            record.progress.events_loaded, record.payload_offset, err
-                        );
-                        on_progress(record.progress);
-                    }
-                    Err(err) => return Err(err),
+            let progress = LoadProgress {
+                events_loaded: count,
+                bytes_read,
+            };
+            match self.insert_loaded_dump_record(&payload) {
+                Ok(()) => {}
+                Err(err) if Self::is_load_record_error(&err) => {
+                    eprintln!(
+                        "warning: skipping dump record {count} at payload offset {payload_offset}: {err}"
+                    );
                 }
+                Err(err) => return Err(err),
             }
+            on_progress(progress);
         }
 
         Ok(count)
