@@ -5,7 +5,6 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
 use futures_core::Stream;
-use tokio::sync::mpsc::error::TryRecvError;
 use tokio::sync::mpsc::{self, Receiver, Sender};
 
 use crate::nostr::Filter;
@@ -115,11 +114,9 @@ impl Subscription {
         }
     }
 
-    pub fn try_next(&mut self) -> Option<StreamItem> {
-        match self.receiver.try_recv() {
-            Ok(item) => Some(item),
-            Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => None,
-        }
+    #[cfg(test)]
+    pub(crate) fn try_next(&mut self) -> Option<StreamItem> {
+        self.receiver.try_recv().ok()
     }
 
     pub async fn next(&mut self) -> Option<StreamItem> {
