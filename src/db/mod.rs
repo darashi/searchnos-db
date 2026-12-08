@@ -327,29 +327,23 @@ impl SearchnosDB {
         let mut completed = true;
         let index_start = Instant::now();
 
-        self.storage
-            .query_streaming(&filters, |packet| {
-                matched_event_count += 1;
-                let event_json =
-                    from_ndb_note(&packet).map_err(|err| Box::new(err) as Box<dyn Error>)?;
-                if on_event(event_json) {
-                    Ok(())
-                } else {
-                    completed = false;
-                    Err(Box::new(StopStreaming))
-                }
-            })
-            .map_err(|err| {
-                if err.downcast_ref::<StopStreaming>().is_some() {
-                    SearchnosDBError::Storage(String::new())
-                } else {
-                    Self::storage_error(err)
-                }
-            })
-            .or_else(|err| match err {
-                SearchnosDBError::Storage(message) if message.is_empty() => Ok(()),
-                err => Err(err),
-            })?;
+        let result = self.storage.query_streaming(&filters, |packet| {
+            matched_event_count += 1;
+            let event_json =
+                from_ndb_note(&packet).map_err(|err| Box::new(err) as Box<dyn Error>)?;
+            if on_event(event_json) {
+                Ok(())
+            } else {
+                completed = false;
+                Err(Box::new(StopStreaming))
+            }
+        });
+        match result {
+            Err(err) if err.downcast_ref::<StopStreaming>().is_none() => {
+                return Err(Self::storage_error(err));
+            }
+            _ => {}
+        }
 
         let index_scan_duration = index_start.elapsed();
         let filter_stats = filters
@@ -779,6 +773,24 @@ mod tests {
 
         assert_next_event(&mut subscription, RUST);
         assert_eq!(query(&db, &filters), vec![RUST]);
+    }
+
+    #[test]
+    fn stream_query_stops_when_the_callback_returns_false() {
+        let (_dir, db) = open_test_db();
+        for event in [RUST, NOSTR, RUST_NOSTR] {
+            db.insert_event_json(event, InsertOptions::default())
+                .expect("insert failed");
+        }
+
+        let mut events = Vec::new();
+        db.stream_query("[{}]", |event| {
+            events.push(event);
+            false
+        })
+        .expect("stream_query failed");
+
+        assert_eq!(events, vec![RUST_NOSTR]);
     }
 
     #[test]
