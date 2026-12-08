@@ -583,13 +583,19 @@ fn search_index_term_matches(index: &SearchIndex, term: &[u8]) -> BTreeSet<usize
     }
 
     let finder = Finder::new(term);
+    let text = index.text.as_slice();
     let mut matches = BTreeSet::new();
-    for position in finder.find_iter(index.text.as_slice()) {
-        if let Some(event_index) = search_index_event_at(&index.offsets, position as u64)
-            && (position + term.len()) as u64 <= index.offsets.get(event_index + 1)
-        {
+    let mut start = 0;
+    while let Some(found) = finder.find(&text[start..]) {
+        let position = start + found;
+        let Some(event_index) = search_index_event_at(&index.offsets, position as u64) else {
+            break;
+        };
+        let end = index.offsets.get(event_index + 1) as usize;
+        if position + term.len() <= end {
             matches.insert(event_index);
         }
+        start = end;
     }
     matches
 }
