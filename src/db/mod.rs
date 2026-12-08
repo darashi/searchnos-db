@@ -802,6 +802,23 @@ mod tests {
     }
 
     #[test]
+    fn load_keeps_records_before_a_truncated_tail() {
+        let (_source_dir, source) = open_test_db();
+        for event in [RUST, NOSTR, RUST_NOSTR] {
+            source
+                .insert_event_json(event, InsertOptions::default())
+                .expect("insert failed");
+        }
+        let mut dump = Vec::new();
+        source.dump_events(&mut dump).expect("dump failed");
+        dump.pop();
+
+        let (_dir, db) = open_test_db();
+        assert!(db.load_events(dump.as_slice()).is_err());
+        assert_eq!(query(&db, &[Filter::new()]), vec![RUST_NOSTR, NOSTR]);
+    }
+
+    #[test]
     fn insert_event_json_can_store_without_live_notification() {
         let (_dir, db) = open_test_db();
         let filters = vec![Filter::new().author(author(BACKFILLED))];
