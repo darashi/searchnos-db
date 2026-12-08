@@ -11,7 +11,7 @@ The crate can be used as both a CLI utility and a library.
 - **Local storage layer**: stores event packets in `hot.events`, per-day partition files, search sidecars, and a visibility LMDB used by the storage layer.
 - **NIP-01 query support**: filters by ids, authors, kinds, time ranges, limits, and single-letter generic tags.
 - **NIP-50 search support**: normalizes searchable text and uses partition search sidecars when available.
-- **Deletion and replaceable visibility**: stores raw events append-only, while query visibility hides deleted events and superseded replaceable/addressable events.
+- **Deletion and replaceable visibility**: stores raw events append-only, while every query, with or without a `search` term, hides deleted events and superseded replaceable/addressable events.
 - **Dump/load tooling**: exports and imports raw `ndb_note` payloads using a simple length-prefixed binary stream.
 
 > Stability notice: searchnos-db is under active development. Public interfaces and on-disk storage formats may change without prior notice.

@@ -26,8 +26,8 @@ enum PacketCursorSource {
     PartitionScan {
         file: File,
         filter: Filter,
-        visibility: Option<VisibilityIndex>,
-        visibility_store: Option<Arc<VisibilityStore>>,
+        visibility: Arc<VisibilityIndex>,
+        visibility_store: Arc<VisibilityStore>,
     },
     PartitionSearch {
         file: File,
@@ -36,8 +36,8 @@ enum PacketCursorSource {
         search_terms: Vec<String>,
         filter: Filter,
         searchable_kinds: Option<Vec<u32>>,
-        visibility: Option<VisibilityIndex>,
-        visibility_store: Option<Arc<VisibilityStore>>,
+        visibility: Arc<VisibilityIndex>,
+        visibility_store: Arc<VisibilityStore>,
     },
     Merged {
         cursors: Vec<PacketCursor>,
@@ -66,8 +66,8 @@ impl PacketCursor {
         path: &Path,
         filter: &Filter,
         searchable_kinds: Option<&[u32]>,
-        visibility: Option<&VisibilityIndex>,
-        visibility_store: Option<Arc<VisibilityStore>>,
+        visibility: &Arc<VisibilityIndex>,
+        visibility_store: &Arc<VisibilityStore>,
     ) -> Result<Option<Self>, Box<dyn Error>> {
         if filter_has_search_terms(filter) {
             let index = read_search_index_for_events(path, searchable_kinds)
@@ -88,8 +88,8 @@ impl PacketCursor {
                     search_terms,
                     filter: filter.clone(),
                     searchable_kinds: searchable_kinds.map(<[_]>::to_vec),
-                    visibility: visibility.cloned(),
-                    visibility_store,
+                    visibility: visibility.clone(),
+                    visibility_store: visibility_store.clone(),
                 },
                 pending: None,
             }));
@@ -104,8 +104,8 @@ impl PacketCursor {
             source: PacketCursorSource::PartitionScan {
                 file,
                 filter: filter.clone(),
-                visibility: visibility.cloned(),
-                visibility_store,
+                visibility: visibility.clone(),
+                visibility_store: visibility_store.clone(),
             },
             pending: None,
         }))
@@ -162,7 +162,7 @@ impl PacketCursor {
                 if !packet.matches_filter_without_search(filter)? {
                     continue;
                 }
-                if packet_is_visible(&packet, visibility.as_ref(), visibility_store.as_deref())? {
+                if packet_is_visible(&packet, visibility, visibility_store)? {
                     return Ok(Some(packet));
                 }
             },
@@ -186,8 +186,7 @@ impl PacketCursor {
                     if !packet.matches_filter(filter, searchable_kinds.as_deref())? {
                         continue;
                     }
-                    if packet_is_visible(&packet, visibility.as_ref(), visibility_store.as_deref())?
-                    {
+                    if packet_is_visible(&packet, visibility, visibility_store)? {
                         return Ok(Some(packet));
                     }
                 }
@@ -205,20 +204,10 @@ impl PacketCursor {
 
 fn packet_is_visible(
     packet: &EventPacket,
-    visibility: Option<&VisibilityIndex>,
-    visibility_store: Option<&VisibilityStore>,
+    visibility: &VisibilityIndex,
+    visibility_store: &VisibilityStore,
 ) -> Result<bool, Box<dyn Error>> {
-    if let Some(visibility) = visibility
-        && !visibility.is_visible(packet)?
-    {
-        return Ok(false);
-    }
-    if let Some(store) = visibility_store
-        && !store.is_visible(packet)?
-    {
-        return Ok(false);
-    }
-    Ok(true)
+    Ok(visibility.is_visible(packet)? && visibility_store.is_visible(packet)?)
 }
 
 fn next_merged_packet(

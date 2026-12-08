@@ -64,10 +64,10 @@ pub(crate) fn compare_packets(a: &EventPacket, b: &EventPacket) -> Ordering {
         .then_with(|| a.id.cmp(&b.id))
 }
 
-fn retain_visible_packets(
+pub(crate) fn retain_visible_packets(
     packets: &mut Vec<EventPacket>,
     visibility: &VisibilityIndex,
-    visibility_store: Option<&VisibilityStore>,
+    visibility_store: &VisibilityStore,
 ) -> Result<(), Box<dyn Error>> {
     let mut visible = Vec::with_capacity(packets.len());
     for packet in packets.drain(..) {
@@ -75,21 +75,8 @@ fn retain_visible_packets(
             visible.push(packet);
         }
     }
-    if let Some(store) = visibility_store {
-        store.retain_visible(&mut visible)?;
-    }
+    visibility_store.retain_visible(&mut visible)?;
     *packets = visible;
-    Ok(())
-}
-
-pub(crate) fn retain_visible_packets_if_needed(
-    packets: &mut Vec<EventPacket>,
-    visibility: Option<&VisibilityIndex>,
-    visibility_store: Option<&VisibilityStore>,
-) -> Result<(), Box<dyn Error>> {
-    if let Some(visibility) = visibility {
-        retain_visible_packets(packets, visibility, visibility_store)?;
-    }
     Ok(())
 }
 

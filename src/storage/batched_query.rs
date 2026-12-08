@@ -49,7 +49,6 @@ struct SearchMatcher {
 struct Candidate {
     packet: EventPacket,
     search_groups: Vec<usize>,
-    from_partition: bool,
 }
 
 enum PartitionCandidateSource<'a> {
@@ -163,11 +162,7 @@ impl HotEvents {
             })
             .collect::<Vec<_>>();
         let (hot_packets, hot_search_index) = self.hot_snapshot()?;
-        let hot_visibility = if search_matcher.groups.is_empty() {
-            None
-        } else {
-            Some(VisibilityIndex::from_packets(&hot_packets)?)
-        };
+        let hot_visibility = VisibilityIndex::from_packets(&hot_packets)?;
         let mut hot_by_day = BTreeMap::<u64, Vec<(usize, EventPacket)>>::new();
         for (index, packet) in hot_packets.into_iter().enumerate() {
             hot_by_day
@@ -278,7 +273,7 @@ impl HotEvents {
                     unix_day,
                     &mut filter_states,
                     &mut query_states,
-                    hot_visibility.as_ref(),
+                    &hot_visibility,
                     &self.visibility_store,
                     &mut emit,
                 )?;
@@ -460,7 +455,6 @@ fn hot_candidates(
                 Some(Candidate {
                     packet,
                     search_groups,
-                    from_partition: false,
                 })
             } else {
                 None
@@ -514,7 +508,6 @@ impl<'a> PartitionCandidateSource<'a> {
                     return Ok(Some(Candidate {
                         packet,
                         search_groups,
-                        from_partition: true,
                     }));
                 }
                 Ok(None)
@@ -526,7 +519,6 @@ impl<'a> PartitionCandidateSource<'a> {
                 Ok(read_event_packet(file)?.map(|packet| Candidate {
                     packet,
                     search_groups: Vec::new(),
-                    from_partition: true,
                 }))
             }
             Self::Empty => Ok(None),
@@ -563,7 +555,7 @@ fn emit_candidate(
     unix_day: u64,
     filter_states: &mut [BatchedFilterState<'_>],
     query_states: &mut [BatchedQueryState],
-    hot_visibility: Option<&VisibilityIndex>,
+    hot_visibility: &VisibilityIndex,
     visibility_store: &super::visibility::VisibilityStore,
     emit: &mut impl FnMut(EventPacket, &[usize]) -> Result<Vec<usize>, Box<dyn Error>>,
 ) -> Result<(), Box<dyn Error>> {
@@ -587,22 +579,17 @@ fn emit_candidate(
         {
             continue;
         }
-        if state.search_group.is_some() {
-            let is_visible = match visible {
-                Some(is_visible) => is_visible,
-                None => {
-                    let is_visible = match hot_visibility {
-                        Some(index) => index.is_visible(&candidate.packet)?,
-                        None => true,
-                    } && (!candidate.from_partition
-                        || visibility_store.is_visible(&candidate.packet)?);
-                    visible = Some(is_visible);
-                    is_visible
-                }
-            };
-            if !is_visible {
-                continue;
+        let is_visible = match visible {
+            Some(is_visible) => is_visible,
+            None => {
+                let is_visible = hot_visibility.is_visible(&candidate.packet)?
+                    && visibility_store.is_visible(&candidate.packet)?;
+                visible = Some(is_visible);
+                is_visible
             }
+        };
+        if !is_visible {
+            continue;
         }
 
         if let Some(remaining) = &mut state.remaining {

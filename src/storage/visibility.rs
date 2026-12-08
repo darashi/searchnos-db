@@ -66,10 +66,13 @@ impl VisibilityIndex {
         }
 
         if let Some(key) = replaceable_key(packet)
-            && self
-                .replaceable_winners
-                .get(&key)
-                .is_some_and(|winner| winner.id != packet.id)
+            && self.replaceable_winners.get(&key).is_some_and(|winner| {
+                let packet_winner = Winner {
+                    id: packet.id,
+                    created_at: packet.created_at,
+                };
+                compare_winner(packet_winner, *winner).is_gt()
+            })
         {
             return Ok(false);
         }

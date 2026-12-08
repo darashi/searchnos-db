@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
+use std::sync::Arc;
 use std::time::Instant;
 
 use tracing::{info, warn};
@@ -11,8 +12,8 @@ use super::event::{EventPacket, error_with_path};
 use super::hot::HotEvents;
 use super::partition::partition_path;
 use super::query::{
-    filter_has_search_terms, partition_days, query_packets_with_index,
-    retain_visible_packets_if_needed, sort_packets,
+    filter_has_search_terms, partition_days, query_packets_with_index, retain_visible_packets,
+    sort_packets,
 };
 use super::search::{remove_file_if_exists, search_bloom_may_match, search_index_path};
 use super::visibility::VisibilityIndex;
@@ -21,7 +22,6 @@ struct StreamingFilterState<'a> {
     filter: &'a Filter,
     remaining: Option<usize>,
     has_search_terms: bool,
-    visibility: Option<VisibilityIndex>,
     hot_by_day: BTreeMap<u64, Vec<EventPacket>>,
     partition_days: BTreeSet<u64>,
     missing_search_sidecars: u64,
@@ -41,17 +41,13 @@ impl HotEvents {
         let (hot_packets, hot_search_index) = self.hot_snapshot()?;
         let mut states = Vec::with_capacity(filters.len());
         let mut days = BTreeSet::new();
+        let visibility = Arc::new(VisibilityIndex::from_packets(&hot_packets)?);
 
         for filter in filters {
             let mut hot_matches =
                 query_packets_with_index(hot_packets.clone(), Some(&hot_search_index), filter)?;
             let has_search_terms = filter_has_search_terms(filter);
-            let visibility = if has_search_terms {
-                Some(VisibilityIndex::from_packets(&hot_packets)?)
-            } else {
-                None
-            };
-            retain_visible_packets_if_needed(&mut hot_matches, visibility.as_ref(), None)?;
+            retain_visible_packets(&mut hot_matches, &visibility, &self.visibility_store)?;
 
             let mut hot_by_day: BTreeMap<u64, Vec<EventPacket>> = BTreeMap::new();
             for packet in hot_matches {
@@ -69,7 +65,6 @@ impl HotEvents {
                 filter,
                 remaining: filter.limit,
                 has_search_terms,
-                visibility,
                 hot_by_day,
                 partition_days: partition_days.into_iter().collect(),
                 missing_search_sidecars: 0,
@@ -197,8 +192,8 @@ impl HotEvents {
                             &partition_path,
                             state.filter,
                             self.searchable_kinds.as_deref(),
-                            state.visibility.as_ref(),
-                            Some(self.visibility_store.clone()),
+                            &visibility,
+                            &self.visibility_store,
                         ) {
                             Ok(cursor) => cursor,
                             Err(err) if state.has_search_terms => {
@@ -224,8 +219,8 @@ impl HotEvents {
                                             &partition_path,
                                             state.filter,
                                             self.searchable_kinds.as_deref(),
-                                            state.visibility.as_ref(),
-                                            Some(self.visibility_store.clone()),
+                                            &visibility,
+                                            &self.visibility_store,
                                         )
                                         .unwrap_or_else(|err| {
                                             warn!(
