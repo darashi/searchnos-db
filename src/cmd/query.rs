@@ -7,15 +7,15 @@ pub fn run(db_path: &str, filters_json: Option<String>) -> Result<(), CliError> 
     let db = open_database(db_path)?;
     let filters = filters_json.unwrap_or_else(|| "{}".to_string());
     let started_at = Instant::now();
-    let events = db.query(&filters)?;
-
-    for event in &events {
+    let mut count = 0usize;
+    db.stream_query(&filters, |event| {
         println!("{event}");
-    }
+        count += 1;
+        true
+    })?;
 
     eprintln!(
-        "fetched {} event(s) in {:.3} ms",
-        events.len(),
+        "fetched {count} event(s) in {:.3} ms",
         started_at.elapsed().as_secs_f64() * 1000.0,
     );
 

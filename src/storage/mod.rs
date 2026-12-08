@@ -44,6 +44,7 @@ impl Storage {
         self.hot_events.compact()
     }
 
+    #[cfg(test)]
     pub fn query(&self, filters: &[Filter]) -> Result<Vec<Vec<u8>>, Box<dyn Error>> {
         let mut packets = Vec::new();
         self.query_streaming(filters, |packet| {

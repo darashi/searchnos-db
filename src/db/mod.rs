@@ -148,7 +148,6 @@ pub struct DatabaseStats {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DumpProgress {
     pub events_written: u64,
-    pub total_events: u64,
     pub bytes_written: u64,
 }
 
@@ -381,28 +380,34 @@ impl SearchnosDB {
         W: Write,
         F: FnMut(DumpProgress),
     {
-        let packets = self
-            .storage
-            .query(&[Filter::new()])
-            .map_err(Self::storage_error)?;
-        let total_events = packets.len() as u64;
+        let mut events_written = 0u64;
         let mut bytes_written = 0u64;
-
-        for (index, payload) in packets.iter().enumerate() {
-            let len = u32::try_from(payload.len())
-                .map_err(|_| SearchnosDBError::EventPayloadTooLarge(payload.len()))?;
-            writer.write_all(&len.to_be_bytes())?;
-            writer.write_all(payload)?;
-            bytes_written += DUMP_LENGTH_PREFIX_BYTES + u64::from(len);
-            on_progress(DumpProgress {
-                events_written: index as u64 + 1,
-                total_events,
-                bytes_written,
-            });
-        }
+        self.storage
+            .query_streaming(&[Filter::new()], |payload| {
+                let len = Self::write_dump_record(&mut writer, &payload).map_err(Box::new)?;
+                events_written += 1;
+                bytes_written += DUMP_LENGTH_PREFIX_BYTES + u64::from(len);
+                on_progress(DumpProgress {
+                    events_written,
+                    bytes_written,
+                });
+                Ok(())
+            })
+            .map_err(|err| match err.downcast::<SearchnosDBError>() {
+                Ok(err) => *err,
+                Err(err) => Self::storage_error(err),
+            })?;
 
         writer.flush()?;
-        Ok(total_events)
+        Ok(events_written)
+    }
+
+    fn write_dump_record(writer: &mut impl Write, payload: &[u8]) -> Result<u32, SearchnosDBError> {
+        let len = u32::try_from(payload.len())
+            .map_err(|_| SearchnosDBError::EventPayloadTooLarge(payload.len()))?;
+        writer.write_all(&len.to_be_bytes())?;
+        writer.write_all(payload)?;
+        Ok(len)
     }
 
     pub fn load_events<R: Read>(&self, reader: R) -> Result<u64, SearchnosDBError> {
@@ -460,14 +465,18 @@ impl SearchnosDB {
     }
 
     pub fn database_stats(&self) -> Result<Vec<DatabaseStats>, SearchnosDBError> {
-        let packets = self
-            .storage
-            .query(&[Filter::new()])
+        let mut count = 0;
+        let mut value_bytes = 0;
+        self.storage
+            .query_streaming(&[Filter::new()], |payload| {
+                count += 1;
+                value_bytes += payload.len();
+                Ok(())
+            })
             .map_err(Self::storage_error)?;
-        let value_bytes = packets.iter().map(Vec::len).sum();
         Ok(vec![DatabaseStats {
             name: "storage".to_string(),
-            count: packets.len(),
+            count,
             key_bytes: 0,
             value_bytes,
             total_bytes: value_bytes,
