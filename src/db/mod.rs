@@ -793,6 +793,27 @@ mod tests {
     }
 
     #[test]
+    fn dump_reports_an_error_writing_buffered_output() {
+        struct FullDisk;
+
+        impl std::io::Write for FullDisk {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("disk full"))
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let (_dir, db) = open_test_db();
+        db.insert_event_json(RUST, InsertOptions::default())
+            .expect("insert failed");
+
+        assert!(db.dump_events(std::io::BufWriter::new(FullDisk)).is_err());
+    }
+
+    #[test]
     fn insert_event_json_can_store_without_live_notification() {
         let (_dir, db) = open_test_db();
         let filters = vec![Filter::new().author(author(BACKFILLED))];
