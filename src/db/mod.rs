@@ -424,34 +424,45 @@ impl SearchnosDB {
         R: Read,
         F: FnMut(LoadProgress),
     {
-        let mut count = 0u64;
+        let mut records = 0u64;
+        let mut loaded = 0u64;
         let mut bytes_read = 0u64;
 
         while let Some(len) = Self::read_dump_record_length(&mut reader)? {
             bytes_read += DUMP_LENGTH_PREFIX_BYTES;
             let payload_offset = bytes_read;
-            let mut payload = vec![0u8; len as usize];
-            reader.read_exact(&mut payload)?;
+            // Grow the buffer as bytes arrive, so a corrupt length cannot
+            // allocate gigabytes up front.
+            let mut payload = Vec::new();
+            (&mut reader)
+                .take(u64::from(len))
+                .read_to_end(&mut payload)?;
+            if payload.len() as u64 != u64::from(len) {
+                return Err(std::io::Error::new(
+                    ErrorKind::UnexpectedEof,
+                    "dump record payload is truncated",
+                )
+                .into());
+            }
             bytes_read += u64::from(len);
-            count += 1;
+            records += 1;
 
-            let progress = LoadProgress {
-                events_loaded: count,
-                bytes_read,
-            };
             match self.insert_loaded_dump_record(&payload) {
-                Ok(()) => {}
+                Ok(()) => loaded += 1,
                 Err(err) if Self::is_load_record_error(&err) => {
                     eprintln!(
-                        "warning: skipping dump record {count} at payload offset {payload_offset}: {err}"
+                        "warning: skipping dump record {records} at payload offset {payload_offset}: {err}"
                     );
                 }
                 Err(err) => return Err(err),
             }
-            on_progress(progress);
+            on_progress(LoadProgress {
+                events_loaded: loaded,
+                bytes_read,
+            });
         }
 
-        Ok(count)
+        Ok(loaded)
     }
 
     pub fn database_stats(&self) -> Result<Vec<DatabaseStats>, SearchnosDBError> {
@@ -768,6 +779,25 @@ mod tests {
 
         assert_next_event(&mut subscription, RUST);
         assert_eq!(query(&db, &filters), vec![RUST]);
+    }
+
+    #[test]
+    fn load_counts_only_the_records_it_stores() {
+        let (_source_dir, source) = open_test_db();
+        for event in [RUST, NOSTR, RUST_NOSTR] {
+            source
+                .insert_event_json(event, InsertOptions::default())
+                .expect("insert failed");
+        }
+        let mut dump = Vec::new();
+        source.dump_events(&mut dump).expect("dump failed");
+        let first_len = u32::from_be_bytes(dump[..4].try_into().unwrap()) as usize;
+        let second_id = 4 + first_len + 4 + 4;
+        dump[second_id] ^= 1;
+
+        let (_dir, db) = open_test_db();
+        assert_eq!(db.load_events(dump.as_slice()).expect("load failed"), 2);
+        assert_eq!(query(&db, &[Filter::new()]), vec![RUST_NOSTR, RUST]);
     }
 
     #[test]
