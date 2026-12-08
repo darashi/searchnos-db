@@ -22,12 +22,6 @@ pub(crate) struct SubscriptionManager {
     inner: Arc<SubscriptionInner>,
 }
 
-impl Default for SubscriptionManager {
-    fn default() -> Self {
-        Self::new(DEFAULT_SUBSCRIPTION_CAPACITY)
-    }
-}
-
 struct SubscriptionInner {
     next_id: AtomicUsize,
     entries: Mutex<Vec<SubscriptionEntry>>,

@@ -215,7 +215,7 @@ impl SearchnosDB {
     }
 
     pub fn subscribe(
-        self: Arc<Self>,
+        &self,
         filters_json: &str,
     ) -> Result<subscription::Subscription, SearchnosDBError> {
         let filters = self.normalized_storage_filters_from_json(filters_json)?;
@@ -659,8 +659,7 @@ mod tests {
     }
 
     fn subscribe(db: &Arc<SearchnosDB>, filters: &[Filter]) -> Subscription {
-        db.clone()
-            .subscribe(&Filter::to_json(filters))
+        db.subscribe(&Filter::to_json(filters))
             .expect("subscribe failed")
     }
 
