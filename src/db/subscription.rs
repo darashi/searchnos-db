@@ -1,7 +1,7 @@
 use std::fmt;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::task::{Context, Poll};
 
 use futures_core::Stream;
@@ -98,19 +98,21 @@ impl SubscriptionManager {
 pub struct Subscription {
     id: usize,
     receiver: Receiver<StreamItem>,
-    manager: SubscriptionManager,
+    // Weak, so the subscription does not keep its own sender alive through
+    // the manager after the database is dropped.
+    manager: Weak<SubscriptionInner>,
 }
 
 impl Subscription {
     pub(crate) fn new(
         id: usize,
         receiver: Receiver<StreamItem>,
-        manager: SubscriptionManager,
+        manager: &SubscriptionManager,
     ) -> Self {
         Self {
             id,
             receiver,
-            manager,
+            manager: Arc::downgrade(&manager.inner),
         }
     }
 
@@ -134,6 +136,8 @@ impl Stream for Subscription {
 
 impl Drop for Subscription {
     fn drop(&mut self) {
-        self.manager.unregister(self.id);
+        if let Some(inner) = self.manager.upgrade() {
+            SubscriptionManager { inner }.unregister(self.id);
+        }
     }
 }

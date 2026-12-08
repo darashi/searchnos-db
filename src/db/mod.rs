@@ -221,8 +221,7 @@ impl SearchnosDB {
         let filters = self.normalized_storage_filters_from_json(filters_json)?;
         let snapshot_filters = filters.clone();
         let (id, receiver, sender) = self.subscriptions.register(filters);
-        let subscription =
-            subscription::Subscription::new(id, receiver, self.subscriptions.clone());
+        let subscription = subscription::Subscription::new(id, receiver, &self.subscriptions);
         if self
             .snapshot_batcher
             .enqueue(snapshot_batch::SnapshotRequest {
@@ -767,6 +766,31 @@ mod tests {
             .expect("live insert failed");
         assert_next_event(&mut rust_subscription, NEW_RUST);
         assert_no_live_item(&mut nostr_subscription);
+    }
+
+    #[test]
+    fn subscription_ends_when_the_database_is_dropped() {
+        use futures_core::Stream;
+        use std::pin::Pin;
+        use std::task::{Context, Poll, Waker};
+
+        let (_dir, db) = open_test_db();
+        let mut subscription = subscribe(&db, &[Filter::new()]);
+        wait_for_eose(&mut subscription);
+        drop(db);
+
+        let mut cx = Context::from_waker(Waker::noop());
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            match Pin::new(&mut subscription).poll_next(&mut cx) {
+                Poll::Ready(None) => return,
+                Poll::Ready(Some(item)) => panic!("unexpected item: {item:?}"),
+                Poll::Pending if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10))
+                }
+                Poll::Pending => panic!("subscription still open after the database was dropped"),
+            }
+        }
     }
 
     #[test]
