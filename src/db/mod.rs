@@ -424,6 +424,7 @@ impl SearchnosDB {
             });
         }
 
+        writer.flush()?;
         Ok(total_events)
     }
 
