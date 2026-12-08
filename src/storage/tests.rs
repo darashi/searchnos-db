@@ -580,6 +580,29 @@ fn search_matches_single_character_inside_a_word_after_compaction() {
 }
 
 #[test]
+fn hot_search_finds_match_after_a_false_match_across_records() {
+    let dir = test_dir("hot-search-across-records");
+    let storage = Storage::open_at(&dir, 1 << 20).unwrap();
+
+    let first = note_with("00", "aa", 10, 1, "[]", "xa");
+    let second = note_with("11", "aa", 20, 1, "[]", "aab");
+    let third = note_with("22", "aa", 30, 1, "[]", "それな草");
+    let fourth = note_with("33", "aa", 40, 1, "[]", "草草");
+    for event in [&first, &second, &third, &fourth] {
+        storage.append_packet(event).unwrap();
+    }
+
+    assert_eq!(
+        storage.query(&[Filter::new().search("aa")]).unwrap(),
+        vec![second]
+    );
+    assert_eq!(
+        storage.query(&[Filter::new().search("草草")]).unwrap(),
+        vec![fourth]
+    );
+}
+
+#[test]
 fn batched_query_stops_inactive_query_without_affecting_others() {
     let dir = test_dir("batched-query-inactive");
     let storage = Storage::open_at(&dir, 1).unwrap();
