@@ -761,6 +761,21 @@ mod tests {
     }
 
     #[test]
+    fn live_events_are_sent_in_canonical_form() {
+        let (_dir, db) = open_test_db();
+        let filters = vec![Filter::new().author(author(RUST))];
+        let mut subscription = subscribe(&db, &filters);
+        wait_for_eose(&mut subscription);
+
+        let raw = RUST.replacen('{', r#"{ "unsigned": {"injected": true},  "#, 1);
+        db.insert_event_json(&raw, InsertOptions::default())
+            .expect("insert failed");
+
+        assert_next_event(&mut subscription, RUST);
+        assert_eq!(query(&db, &filters), vec![RUST]);
+    }
+
+    #[test]
     fn load_keeps_records_before_a_truncated_tail() {
         let (_source_dir, source) = open_test_db();
         for event in [RUST, NOSTR, RUST_NOSTR] {
