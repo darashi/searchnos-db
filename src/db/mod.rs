@@ -245,17 +245,12 @@ impl SearchnosDB {
         event_json: &str,
         options: InsertOptions,
     ) -> Result<(), SearchnosDBError> {
-        self.insert_event_json_owned(event_json.to_owned(), options)
-    }
-
-    pub fn insert_event_json_owned(
-        &self,
-        event_json: String,
-        options: InsertOptions,
-    ) -> Result<(), SearchnosDBError> {
-        let note = to_ndb_note_buf(&event_json).map_err(Self::note_json_error_to_db_error)?;
+        let note = to_ndb_note_buf(event_json).map_err(Self::note_json_error_to_db_error)?;
         let note_ref = note.as_ndb_note();
         verify_note(&note_ref).map_err(Self::verify_error)?;
+        let event_json = note_ref
+            .to_json_string()
+            .map_err(SearchnosDBError::DecodeEvent)?;
         let bytes = note.into_bytes();
         self.storage
             .append_packet(&bytes)
