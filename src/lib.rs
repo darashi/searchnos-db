@@ -6,6 +6,6 @@ mod storage;
 
 pub use db::{
     CompactStats, DatabaseStats, DumpProgress, FilterStats, InsertOptions, LoadProgress,
-    PurgePolicy, PurgeSpecError, QueryResult, QueryStats, ReindexProgress, ReindexProgressPhase,
-    ReindexStats, SearchnosDB, SearchnosDBError, SearchnosDBOptions, StreamItem, Subscription,
+    QueryResult, QueryStats, ReindexProgress, ReindexProgressPhase, ReindexStats, SearchnosDB,
+    SearchnosDBError, SearchnosDBOptions, StreamItem, Subscription,
 };

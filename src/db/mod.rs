@@ -9,20 +9,15 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-mod purge_policy;
 mod snapshot_batch;
 mod subscription;
 
-pub use purge_policy::{PurgePolicy, PurgeSpecError};
 pub use subscription::{StreamItem, Subscription};
 
 const DUMP_LENGTH_PREFIX_BYTES: u64 = std::mem::size_of::<u32>() as u64;
 
 #[derive(Debug, Clone)]
 pub struct SearchnosDBOptions {
-    pub batch_size: usize,
-    pub flush_interval: Duration,
-    pub purge_policy: Option<PurgePolicy>,
     pub subscription_capacity: usize,
     pub default_limit: Option<usize>,
     pub max_limit: Option<usize>,
@@ -51,9 +46,6 @@ impl Default for InsertOptions {
 impl Default for SearchnosDBOptions {
     fn default() -> Self {
         Self {
-            batch_size: 1024,
-            flush_interval: Duration::from_millis(100),
-            purge_policy: None,
             subscription_capacity: subscription::DEFAULT_SUBSCRIPTION_CAPACITY,
             default_limit: None,
             max_limit: None,
@@ -274,10 +266,6 @@ impl SearchnosDB {
         Ok(())
     }
 
-    pub fn flush(&self) -> Result<(), SearchnosDBError> {
-        Ok(())
-    }
-
     pub fn compact(&self) -> Result<CompactStats, SearchnosDBError> {
         self.storage.compact().map_err(Self::storage_error)
     }
@@ -484,10 +472,6 @@ impl SearchnosDB {
             value_bytes,
             total_bytes: value_bytes,
         }])
-    }
-
-    pub fn purge_stale_events(&self, _max_events: usize) -> Result<usize, SearchnosDBError> {
-        Ok(0)
     }
 
     fn insert_loaded_dump_record(&self, payload: &[u8]) -> Result<(), SearchnosDBError> {
