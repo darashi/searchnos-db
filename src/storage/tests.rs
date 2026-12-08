@@ -705,22 +705,95 @@ fn query_search_returns_only_latest_replaceable_event() {
     );
 }
 
-#[test]
-fn query_without_search_keeps_historical_replaceable_events() {
-    let dir = test_dir("query-replaceable-without-search");
-    let storage = Storage::open_at(&dir, 1000).unwrap();
+/// Arrival orders for an older event and the newer event that hides it.
+enum Arrival {
+    BothHot,
+    BothCompacted,
+    OlderArrivesAfterNewerIsCompacted,
+}
 
-    let older = note_with("00", "aa", 10, 0, "[]", "{}");
-    let newer = note_with("11", "aa", 20, 0, "[]", "{}");
-    storage.append_packet(&older).unwrap();
-    storage.append_packet(&newer).unwrap();
+const ARRIVALS: [Arrival; 3] = [
+    Arrival::BothHot,
+    Arrival::BothCompacted,
+    Arrival::OlderArrivesAfterNewerIsCompacted,
+];
 
-    assert_eq!(
+fn store_in_order(name: &str, arrival: &Arrival, hidden: &[u8], hiding: &[u8]) -> Storage {
+    let storage = Storage::open_at(test_dir(name), 1 << 20).unwrap();
+    match arrival {
+        Arrival::BothHot => {
+            storage.append_packet(hidden).unwrap();
+            storage.append_packet(hiding).unwrap();
+        }
+        Arrival::BothCompacted => {
+            storage.append_packet(hidden).unwrap();
+            storage.append_packet(hiding).unwrap();
+            storage.compact().unwrap();
+        }
+        Arrival::OlderArrivesAfterNewerIsCompacted => {
+            storage.append_packet(hiding).unwrap();
+            storage.compact().unwrap();
+            storage.append_packet(hidden).unwrap();
+        }
+    }
+    storage
+}
+
+/// Checks the streaming and the batched query, with and without a search term.
+fn assert_visible(storage: &Storage, filter: Filter, search: &str, expected: &[Vec<u8>]) {
+    for filters in [vec![filter.clone()], vec![filter.search(search)]] {
+        assert_eq!(storage.query(&filters).unwrap(), expected, "{filters:?}");
+
+        let mut batched = Vec::new();
         storage
-            .query(&[Filter::new().kind(Kind::from(0u16))])
-            .unwrap(),
-        vec![newer, older]
+            .query_streaming_batch(
+                &[filters.as_slice()],
+                |_| true,
+                |packet, _| {
+                    batched.push(packet);
+                    Ok(Vec::new())
+                },
+            )
+            .unwrap();
+        assert_eq!(batched, expected, "batched {filters:?}");
+    }
+}
+
+#[test]
+fn queries_hide_superseded_replaceable_events_wherever_they_are_stored() {
+    let older = note_with("00", "aa", 10, 0, "[]", r#"{"name":"profile old"}"#);
+    let newer = note_with("11", "aa", 20, 0, "[]", r#"{"name":"profile new"}"#);
+    for arrival in ARRIVALS {
+        let storage = store_in_order("hide-replaceable", &arrival, &older, &newer);
+        assert_visible(
+            &storage,
+            Filter::new().kind(Kind::from(0u16)),
+            "profile",
+            std::slice::from_ref(&newer),
+        );
+    }
+}
+
+#[test]
+fn queries_hide_deleted_events_wherever_they_are_stored() {
+    let target = note_with("00", "aa", 10, 1, "[]", "target");
+    let deletion = note_with(
+        "11",
+        "aa",
+        20,
+        5,
+        &format!(r#"[["e","{}"]]"#, "00".repeat(32)),
+        "delete",
     );
+    for arrival in ARRIVALS {
+        let storage = store_in_order("hide-deleted", &arrival, &target, &deletion);
+        assert_visible(
+            &storage,
+            Filter::new().kind(Kind::from(1u16)),
+            "target",
+            &[],
+        );
+    }
 }
 
 #[test]
