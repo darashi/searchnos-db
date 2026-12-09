@@ -231,14 +231,10 @@ impl HotEvents {
             let mut hot_candidates = hot_candidates.into_iter().peekable();
             let mut partition_candidate = None;
             let mut partition_finished = false;
+            let (mut requested_groups, mut include_non_search) =
+                (requested_groups, include_non_search);
 
             loop {
-                let (requested_groups, include_non_search) = requested_searches_for_day(
-                    unix_day,
-                    &filter_states,
-                    &query_states,
-                    search_matcher.groups.len(),
-                );
                 if !include_non_search && !requested_groups.iter().any(|requested| *requested) {
                     break;
                 }
@@ -267,7 +263,7 @@ impl HotEvents {
                         .take()
                         .expect("partition candidate exists")
                 };
-                emit_candidate(
+                let demand_changed = emit_candidate(
                     candidate,
                     unix_day,
                     &mut filter_states,
@@ -276,6 +272,14 @@ impl HotEvents {
                     &self.visibility_store,
                     &mut emit,
                 )?;
+                if demand_changed {
+                    (requested_groups, include_non_search) = requested_searches_for_day(
+                        unix_day,
+                        &filter_states,
+                        &query_states,
+                        search_matcher.groups.len(),
+                    );
+                }
             }
         }
 
@@ -540,6 +544,8 @@ fn read_batched_search_index_once(
     Ok((Some(indexed), enabled_groups))
 }
 
+/// Returns whether a filter reached its limit or a query stopped, the only
+/// changes to what the rest of the day must still produce.
 fn emit_candidate(
     candidate: Candidate,
     unix_day: u64,
@@ -548,9 +554,10 @@ fn emit_candidate(
     hot_visibility: &VisibilityIndex,
     visibility_store: &super::visibility::VisibilityStore,
     emit: &mut impl FnMut(EventPacket, &[usize]) -> Result<Vec<usize>, Box<dyn Error>>,
-) -> Result<(), Box<dyn Error>> {
+) -> Result<bool, Box<dyn Error>> {
     let mut visible = None;
     let mut query_indexes = Vec::new();
+    let mut demand_changed = false;
     for state in filter_states.iter_mut() {
         if state.remaining == Some(0)
             || !query_states[state.query_index].active
@@ -594,6 +601,7 @@ fn emit_candidate(
 
         if let Some(remaining) = &mut state.remaining {
             *remaining = remaining.saturating_sub(1);
+            demand_changed |= *remaining == 0;
         }
         if query_states[state.query_index]
             .emitted
@@ -604,14 +612,15 @@ fn emit_candidate(
     }
 
     if query_indexes.is_empty() {
-        return Ok(());
+        return Ok(demand_changed);
     }
     for query_index in emit(candidate.packet, &query_indexes)? {
         if let Some(state) = query_states.get_mut(query_index) {
             state.active = false;
+            demand_changed = true;
         }
     }
-    Ok(())
+    Ok(demand_changed)
 }
 
 #[cfg(test)]
