@@ -135,13 +135,12 @@ impl From<FilterError> for SearchnosDBError {
     }
 }
 
-#[derive(Debug, Clone)]
+/// Counts over the events that queries can see.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DatabaseStats {
-    pub name: String,
-    pub count: usize,
-    pub key_bytes: usize,
-    pub value_bytes: usize,
-    pub total_bytes: usize,
+    pub events: usize,
+    /// Total size of the stored `ndb_note` payloads.
+    pub event_bytes: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -393,23 +392,19 @@ impl SearchnosDB {
         Ok(loaded)
     }
 
-    pub fn database_stats(&self) -> Result<Vec<DatabaseStats>, SearchnosDBError> {
-        let mut count = 0;
-        let mut value_bytes = 0;
+    pub fn database_stats(&self) -> Result<DatabaseStats, SearchnosDBError> {
+        let mut stats = DatabaseStats {
+            events: 0,
+            event_bytes: 0,
+        };
         self.storage
             .query_streaming(&[Filter::new()], |payload| {
-                count += 1;
-                value_bytes += payload.len();
+                stats.events += 1;
+                stats.event_bytes += payload.len();
                 Ok(())
             })
             .map_err(Self::storage_error)?;
-        Ok(vec![DatabaseStats {
-            name: "storage".to_string(),
-            count,
-            key_bytes: 0,
-            value_bytes,
-            total_bytes: value_bytes,
-        }])
+        Ok(stats)
     }
 
     fn insert_loaded_dump_record(&self, payload: &[u8]) -> Result<(), SearchnosDBError> {
@@ -544,7 +539,9 @@ impl Error for StopStreaming {}
 
 #[cfg(test)]
 mod tests {
-    use super::{InsertOptions, SearchnosDB, SearchnosDBError, StreamItem, Subscription};
+    use super::{
+        DatabaseStats, InsertOptions, SearchnosDB, SearchnosDBError, StreamItem, Subscription,
+    };
     use crate::nostr::{EventError, FilterError};
     use crate::nostr::{Filter, PublicKey};
     use std::fs;
@@ -780,6 +777,28 @@ mod tests {
         for subscription in &mut subscriptions {
             assert_no_live_item(subscription);
         }
+    }
+
+    #[test]
+    fn database_stats_count_the_events_queries_can_see() {
+        let (_dir, db) = open_test_db();
+        assert_eq!(
+            db.database_stats().unwrap(),
+            DatabaseStats {
+                events: 0,
+                event_bytes: 0
+            }
+        );
+
+        db.insert_event_json(RUST, InsertOptions::default())
+            .expect("insert failed");
+        let one = db.database_stats().unwrap();
+        db.insert_event_json(NOSTR, InsertOptions::default())
+            .expect("insert failed");
+        let two = db.database_stats().unwrap();
+
+        assert_eq!((one.events, two.events), (1, 2));
+        assert!(0 < one.event_bytes && one.event_bytes < two.event_bytes);
     }
 
     #[test]
