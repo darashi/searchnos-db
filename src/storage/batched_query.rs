@@ -286,18 +286,22 @@ impl HotEvents {
             }
         }
 
-        info!(
-            queries = queries.len(),
-            filters = filter_states.len(),
-            search_groups = search_matcher.groups.len(),
-            searched_partitions = stats.searched_partitions,
-            bloom_skipped_groups = stats.bloom_skipped_groups,
-            missing_search_sidecars = stats.missing_search_sidecars,
-            invalid_search_sidecars = stats.invalid_search_sidecars,
-            rebuilt_search_sidecars = stats.rebuilt_search_sidecars,
-            elapsed_ms = started_at.elapsed().as_millis(),
-            "processed batched queries"
-        );
+        // Internal scans without search (health checks, negentropy, dump) would
+        // flood the log, so only searches are logged.
+        if !search_matcher.groups.is_empty() {
+            info!(
+                queries = queries.len(),
+                filters = filter_states.len(),
+                search_groups = search_matcher.groups.len(),
+                searched_partitions = stats.searched_partitions,
+                bloom_skipped_groups = stats.bloom_skipped_groups,
+                missing_search_sidecars = stats.missing_search_sidecars,
+                invalid_search_sidecars = stats.invalid_search_sidecars,
+                rebuilt_search_sidecars = stats.rebuilt_search_sidecars,
+                elapsed_ms = started_at.elapsed().as_millis(),
+                "processed batched queries"
+            );
+        }
 
         Ok(())
     }
