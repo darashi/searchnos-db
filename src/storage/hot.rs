@@ -249,22 +249,7 @@ impl HotEvents {
             let compact_path = self.rotate_hot_for_compaction(&mut state)?;
             drop(state);
 
-            let context = CompactionContext {
-                path: self.path.clone(),
-                partitions_dir: self.partitions_dir.clone(),
-                max_bytes: self.max_bytes,
-                compact_workers: self.compact_workers,
-                searchable_kinds: self.searchable_kinds.clone(),
-                visibility_store: self.visibility_store.clone(),
-                state: self.state.clone(),
-                sidecar_updates: self.sidecar_updates.clone(),
-                compact_running: self.compact_running.clone(),
-                compact_pending: self.compact_pending.clone(),
-                compacting_paths: self.compacting_paths.clone(),
-                compact_path,
-                hot_bytes,
-            };
-            run_one_compaction(&context)
+            run_one_compaction(&self.compaction_context(compact_path, hot_bytes))
         })();
 
         self.compact_running.store(false, AtomicOrdering::Release);
@@ -317,42 +302,14 @@ impl HotEvents {
     }
 
     fn spawn_compaction(&self, compact_path: PathBuf, hot_bytes: u64) {
+        let context = self.compaction_context(compact_path, hot_bytes);
         #[cfg(test)]
         {
-            run_compaction_queue(CompactionContext {
-                path: self.path.clone(),
-                partitions_dir: self.partitions_dir.clone(),
-                max_bytes: self.max_bytes,
-                compact_workers: self.compact_workers,
-                searchable_kinds: self.searchable_kinds.clone(),
-                visibility_store: self.visibility_store.clone(),
-                state: self.state.clone(),
-                sidecar_updates: self.sidecar_updates.clone(),
-                compact_running: self.compact_running.clone(),
-                compact_pending: self.compact_pending.clone(),
-                compacting_paths: self.compacting_paths.clone(),
-                compact_path,
-                hot_bytes,
-            });
+            run_compaction_queue(context);
         }
 
         #[cfg(not(test))]
         {
-            let context = CompactionContext {
-                path: self.path.clone(),
-                partitions_dir: self.partitions_dir.clone(),
-                max_bytes: self.max_bytes,
-                compact_workers: self.compact_workers,
-                searchable_kinds: self.searchable_kinds.clone(),
-                visibility_store: self.visibility_store.clone(),
-                state: self.state.clone(),
-                sidecar_updates: self.sidecar_updates.clone(),
-                compact_running: self.compact_running.clone(),
-                compact_pending: self.compact_pending.clone(),
-                compacting_paths: self.compacting_paths.clone(),
-                compact_path,
-                hot_bytes,
-            };
             if let Err(err) = std::thread::Builder::new()
                 .name("searchnos-compact".to_owned())
                 .spawn(move || run_compaction_queue(context))
@@ -362,7 +319,7 @@ impl HotEvents {
         }
     }
 
-    fn pending_compaction_context(&self) -> CompactionContext {
+    fn compaction_context(&self, compact_path: PathBuf, hot_bytes: u64) -> CompactionContext {
         CompactionContext {
             path: self.path.clone(),
             partitions_dir: self.partitions_dir.clone(),
@@ -375,13 +332,13 @@ impl HotEvents {
             compact_running: self.compact_running.clone(),
             compact_pending: self.compact_pending.clone(),
             compacting_paths: self.compacting_paths.clone(),
-            compact_path: PathBuf::new(),
-            hot_bytes: 0,
+            compact_path,
+            hot_bytes,
         }
     }
 
     fn spawn_pending_compaction(&self) {
-        let context = self.pending_compaction_context();
+        let context = self.compaction_context(PathBuf::new(), 0);
         #[cfg(test)]
         {
             run_pending_compaction_queue(context);
