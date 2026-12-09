@@ -142,6 +142,13 @@ with different search terms. Results retain each subscription's filter order,
 per-filter limits, event deduplication, and newest-first ordering. After `EOSE`,
 matching events continue through the live subscription path.
 
+Live delivery matches each inserted event against the subscription filters
+without checking what storage already holds. An event inserted again, an older
+version of a replaceable event, or an event already deleted is still delivered.
+Clients are expected to deduplicate by id and keep the newest replaceable
+version. If a snapshot batch fails with a storage error,
+every subscription in that batch ends.
+
 ## Development Workflow
 
 Run the following checks before sending changes:
