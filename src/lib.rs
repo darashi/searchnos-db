@@ -5,7 +5,7 @@ mod nostr;
 mod storage;
 
 pub use db::{
-    CompactStats, DatabaseStats, DumpProgress, FilterStats, InsertOptions, LoadProgress,
-    QueryResult, QueryStats, ReindexProgress, ReindexProgressPhase, ReindexStats, SearchnosDB,
-    SearchnosDBError, SearchnosDBOptions, StreamItem, Subscription,
+    CompactStats, DatabaseStats, DumpProgress, InsertOptions, LoadProgress, ReindexProgress,
+    ReindexProgressPhase, ReindexStats, SearchnosDB, SearchnosDBError, SearchnosDBOptions,
+    StreamItem, Subscription,
 };

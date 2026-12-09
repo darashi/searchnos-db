@@ -7,7 +7,6 @@ use std::io::{ErrorKind, Read, Write};
 use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 mod snapshot_batch;
 mod subscription;
@@ -157,28 +156,6 @@ pub struct LoadProgress {
     pub bytes_read: u64,
 }
 
-#[derive(Debug, Clone)]
-pub struct QueryResult {
-    pub events: Vec<String>,
-    pub stats: QueryStats,
-}
-
-#[derive(Debug, Clone)]
-pub struct QueryStats {
-    pub total_elapsed: Duration,
-    pub index_scan_duration: Duration,
-    pub post_processing_duration: Duration,
-    pub filters: Vec<FilterStats>,
-}
-
-#[derive(Debug, Clone)]
-pub struct FilterStats {
-    pub index_scan_duration: Duration,
-    pub post_processing_duration: Duration,
-    pub matched_event_count: usize,
-    pub candidate_count: usize,
-}
-
 impl SearchnosDB {
     pub fn open<P: AsRef<Path>>(path: P) -> Result<Self, SearchnosDBError> {
         Self::open_with_options(path, SearchnosDBOptions::default())
@@ -285,85 +262,38 @@ impl SearchnosDB {
     }
 
     pub fn query(&self, filters_json: &str) -> Result<Vec<String>, SearchnosDBError> {
-        self.query_with_stats(filters_json)
-            .map(|result| result.events)
-    }
-
-    pub fn query_with_stats(&self, filters_json: &str) -> Result<QueryResult, SearchnosDBError> {
-        let total_start = Instant::now();
         let mut events = Vec::new();
-        let stats = self.stream_query_with_stats(filters_json, |event| {
+        self.stream_query(filters_json, |event| {
             events.push(event);
             true
         })?;
-        let stats = QueryStats {
-            total_elapsed: total_start.elapsed(),
-            ..stats
-        };
-        Ok(QueryResult { events, stats })
+        Ok(events)
     }
 
-    pub fn stream_query<F>(&self, filters_json: &str, on_event: F) -> Result<(), SearchnosDBError>
-    where
-        F: FnMut(String) -> bool,
-    {
-        self.stream_query_with_stats(filters_json, on_event)
-            .map(|_| ())
-    }
-
-    pub fn stream_query_with_stats<F>(
+    pub fn stream_query<F>(
         &self,
         filters_json: &str,
         mut on_event: F,
-    ) -> Result<QueryStats, SearchnosDBError>
+    ) -> Result<(), SearchnosDBError>
     where
         F: FnMut(String) -> bool,
     {
-        let total_start = Instant::now();
         let filters = self.normalized_storage_filters_from_json(filters_json)?;
-        let mut matched_event_count = 0usize;
-        let mut completed = true;
-        let index_start = Instant::now();
-
         let result = self.storage.query_streaming(&filters, |packet| {
-            matched_event_count += 1;
             let event_json =
                 from_ndb_note(&packet).map_err(|err| Box::new(err) as Box<dyn Error>)?;
             if on_event(event_json) {
                 Ok(())
             } else {
-                completed = false;
                 Err(Box::new(StopStreaming))
             }
         });
         match result {
             Err(err) if err.downcast_ref::<StopStreaming>().is_none() => {
-                return Err(Self::storage_error(err));
+                Err(Self::storage_error(err))
             }
-            _ => {}
+            _ => Ok(()),
         }
-
-        let index_scan_duration = index_start.elapsed();
-        let filter_stats = filters
-            .iter()
-            .map(|_| FilterStats {
-                index_scan_duration,
-                post_processing_duration: Duration::default(),
-                matched_event_count,
-                candidate_count: matched_event_count,
-            })
-            .collect();
-
-        Ok(QueryStats {
-            total_elapsed: total_start.elapsed(),
-            index_scan_duration,
-            post_processing_duration: if completed {
-                total_start.elapsed().saturating_sub(index_scan_duration)
-            } else {
-                Duration::default()
-            },
-            filters: filter_stats,
-        })
     }
 
     pub fn dump_events<W: Write>(&self, writer: W) -> Result<u64, SearchnosDBError> {
