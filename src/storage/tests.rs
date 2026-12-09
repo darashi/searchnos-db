@@ -1688,6 +1688,39 @@ fn open_rebuilds_invalid_search_sidecar() {
     );
 }
 
+#[test]
+fn reindex_rebuilds_sidecars_written_under_earlier_text_rules() {
+    // The rules hash that sidecars carried before text rules were versioned.
+    const UNVERSIONED_ALL_KINDS_HASH: u64 = 0xe6f0_9b19_0519_daa4;
+    const RULES_HASH_OFFSET: u64 = 32;
+
+    let dir = test_dir("reindex-earlier-text-rules");
+    let partitions_dir = dir.join("partitions");
+    let storage = Storage::open_at(&dir, 1).unwrap();
+    storage
+        .append_packet(&note_with(
+            "00",
+            "aa",
+            SECONDS_PER_DAY + 10,
+            1,
+            "[]",
+            "indexed text",
+        ))
+        .unwrap();
+
+    let search_path = search_index_path(&partition_path(&partitions_dir, 1));
+    let mut sidecar = OpenOptions::new().write(true).open(&search_path).unwrap();
+    sidecar.seek(SeekFrom::Start(RULES_HASH_OFFSET)).unwrap();
+    sidecar
+        .write_all(&UNVERSIONED_ALL_KINDS_HASH.to_le_bytes())
+        .unwrap();
+    drop(sidecar);
+
+    let stats = storage.reindex().unwrap();
+
+    assert_eq!((stats.files, stats.skipped_files), (1, 0));
+}
+
 fn packet(data: &[u8]) -> Vec<u8> {
     let mut packet = Vec::with_capacity(size_of::<u32>() + data.len());
     packet.extend_from_slice(&(data.len() as u32).to_le_bytes());
