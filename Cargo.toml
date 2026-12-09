@@ -3,16 +3,6 @@ name = "searchnos-db"
 version = "0.1.0"
 edition = "2024"
 
-[features]
-default = ["cli"]
-# The command-line tool; turn it off when using only the library.
-cli = ["dep:clap", "dep:indicatif"]
-
-[[bin]]
-name = "searchnos-db"
-path = "src/main.rs"
-required-features = ["cli"]
-
 [dependencies]
 aho-corasick = "1"
 futures-core = "0.3"
@@ -28,6 +18,3 @@ tokio = { version = "1", features = ["sync"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 unicode-normalization = "0.1.23"
 
-# CLI only.
-clap = { version = "4.5.4", features = ["derive"], optional = true }
-indicatif = { version = "0.18.0", optional = true }

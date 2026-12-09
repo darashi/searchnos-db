@@ -1,10 +1,10 @@
 # searchnos-db
 
-searchnos-db is a local Nostr event store and query tool. Its storage layer is implemented directly in this repository as an internal Rust module instead of being used as an external crate or path dependency.
+searchnos-db is a local Nostr event store library. Its storage layer is implemented directly in this repository as an internal Rust module instead of being used as an external crate or path dependency.
 
 Events are stored as `ndb_note` payloads. Recent writes go to a hot append-only event file, and older data is compacted into per-day partition files with sidecar search and visibility indexes. Queries use NIP-01 filters plus NIP-50-style `search` terms.
 
-The crate can be used as both a CLI utility and a library.
+The crate is a library. The [searchnos](https://github.com/darashi/searchnos) relay builds on it and provides the command-line tools (`stat`, `compact`, `reindex`, `import`, `dump`, `load`).
 
 ## Highlights
 
@@ -12,13 +12,13 @@ The crate can be used as both a CLI utility and a library.
 - **NIP-01 query support**: filters by ids, authors, kinds, time ranges, limits, and single-letter generic tags.
 - **NIP-50 search support**: normalizes searchable text and uses partition search sidecars when available.
 - **Deletion and replaceable visibility**: stores raw events append-only, while every query, with or without a `search` term, hides deleted events and superseded replaceable/addressable events.
-- **Dump/load tooling**: exports and imports raw `ndb_note` payloads using a simple length-prefixed binary stream.
+- **Dump/load API**: exports and imports raw `ndb_note` payloads using a simple length-prefixed binary stream.
 
 > Stability notice: searchnos-db is under active development. Public interfaces and on-disk storage formats may change without prior notice.
 
 ## Storage Layout
 
-Given `--db-path ./data`, searchnos-db manages files under that directory:
+Given a storage directory such as `./data`, searchnos-db manages these files under it:
 
 ```text
 ./data/
@@ -37,7 +37,7 @@ On startup, storage reads `hot.events` up to its first incomplete or invalid rec
 
 Failed hot-file appends roll back to the file's previous length. If rollback also fails, or no new hot file can be opened after rotating the full one for compaction, further appends are rejected until storage is reopened.
 
-The `.search` files are derived data that can be rebuilt from their matching `.events` files. Opening storage does not reindex. The `reindex` command and API rebuild missing, stale, or unreadable sidecars while leaving current sidecars intact, and `--force` or `reindex_all` rebuilds every sidecar. A sidecar is stale when it was written for other searchable kinds or under earlier text extraction rules. Search queries repair a missing or unreadable partition sidecar on demand and use the rebuilt sidecar in the same query when repair succeeds. They keep searching a stale sidecar until reindex rebuilds it, so after the searchable kinds or the text rules change, search results follow the old text for partitions not yet rebuilt. The reindex API can run while the same storage serves queries, but the `reindex` command takes the storage lock and runs only while no server holds it. Reindexing writes rebuilt sidecars through a temporary file followed by an atomic rename.
+The `.search` files are derived data that can be rebuilt from their matching `.events` files. Opening storage does not reindex. `reindex` rebuilds missing, stale, or unreadable sidecars while leaving current sidecars intact, and `reindex_all` rebuilds every sidecar. A sidecar is stale when it was written for other searchable kinds or under earlier text extraction rules. Search queries repair a missing or unreadable partition sidecar on demand and use the rebuilt sidecar in the same query when repair succeeds. They keep searching a stale sidecar until reindex rebuilds it, so after the searchable kinds or the text rules change, search results follow the old text for partitions not yet rebuilt. Reindex can run while the same `SearchnosDB` serves queries. Opening storage takes a lock on the directory, so another process cannot open it to reindex while a server holds it. Reindexing writes rebuilt sidecars through a temporary file followed by an atomic rename.
 
 This repository contains the storage source directly under `src/storage/`. Keep storage changes local to that module unless the project intentionally moves back to an external crate.
 
@@ -49,90 +49,19 @@ Included:
 - Search sidecar creation during compaction.
 - Reindex implementation inside `src/storage`.
 
-Not currently implemented by the CLI:
+Not included:
 
-- Relay negentropy reconciliation loop.
-- CLI flags such as `--negentropy-relay` or `--negentropy-days`.
+- Relay connections and negentropy reconciliation, which searchnos implements.
 - Automatic purge policy behavior from the older LMDB-backed implementation.
 
 ## Getting Started
 
-```bash
-cargo build
-mkdir -p data
+Add the crate as a dependency:
+
+```toml
+[dependencies]
+searchnos-db = { git = "https://github.com/darashi/searchnos-db" }
 ```
-
-Every CLI subcommand accepts `--db-path` to target an alternate storage directory. The default is `./data`.
-
-## CLI Usage
-
-All commands can be run through `cargo run --`.
-
-### Help
-
-```bash
-cargo run -- --help
-```
-
-### Show statistics
-
-```bash
-cargo run -- --db-path ./data stat
-```
-
-Prints the number of currently query-visible events and the total bytes of their `ndb_note` payloads. This is not an LMDB page-level report.
-
-### Compact hot events
-
-```bash
-cargo run -- --db-path ./data compact
-```
-
-Moves the current `hot.events` contents into per-day partition files immediately, even when the hot file has not reached the automatic compaction size.
-
-### Rebuild indexes
-
-```bash
-cargo run -- --db-path ./data reindex
-cargo run -- --db-path ./data reindex --force
-```
-
-Rebuilds missing, stale, or unreadable partition sidecars. Use `--force` to rebuild every partition sidecar.
-
-### Import events
-
-```bash
-cargo run -- --db-path ./data import ./events-a.jsonl ./events-b.jsonl
-```
-
-Reads newline-delimited event JSON and appends valid events with a progress bar. Multiple files are processed sequentially, and blank lines are skipped.
-
-### Dump events
-
-```bash
-cargo run -- --db-path ./data dump ./events.dump
-```
-
-Writes query-visible `ndb_note` payloads to a binary dump file with a progress bar. The dump format is a repeated sequence of:
-
-1. 4-byte unsigned payload length encoded as big-endian `u32`
-2. Raw `ndb_note` payload bytes of that length
-
-### Load events
-
-```bash
-cargo run -- --db-path ./data load ./events.dump
-```
-
-Reads the binary dump format produced by `dump`, verifies each event, and appends valid payloads to storage. Invalid records are skipped with a warning.
-
-### Query events
-
-```bash
-cargo run -- --db-path ./data query '{"authors": ["<hex-pubkey>"], "kinds": [1]}'
-```
-
-Provide a JSON object for one filter or a JSON array for multiple filters. Matching events are printed as JSON on stdout, and execution timing is logged to stderr.
 
 ## Library Usage
 
@@ -193,6 +122,15 @@ db.stream_query(r#"{"limit":100}"#, |event_json| {
 ```
 
 Return `false` from the callback to stop delivery early.
+
+### Dump and load
+
+`dump_events` writes query-visible `ndb_note` payloads as a repeated sequence of:
+
+1. 4-byte unsigned payload length encoded as big-endian `u32`
+2. Raw `ndb_note` payload bytes of that length
+
+`load_events` reads that format, verifies each event, and appends valid payloads to storage. Invalid records are skipped with a warning. The `_with_progress` variants report progress through a callback.
 
 ### Subscriptions
 
