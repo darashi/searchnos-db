@@ -1,4 +1,3 @@
-use std::collections::BTreeSet;
 use std::error::Error;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -6,10 +5,7 @@ use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use memchr::memmem::Finder;
 use memmap2::Mmap;
-
-use crate::nostr::Filter;
 
 use super::text;
 use super::{EventPacket, FNV_OFFSET_BASIS, FNV_PRIME, SEARCH_INDEX_MAGIC};
@@ -42,14 +38,6 @@ impl SearchIndex {
         let start = self.offsets.get(index) as usize;
         let end = self.offsets.get(index + 1) as usize;
         &self.text.as_slice()[start..end]
-    }
-
-    pub(crate) fn record_matches_terms(&self, index: usize, terms: &[String]) -> bool {
-        let text = self.record_text(index);
-        terms.iter().all(|term| {
-            let term = term.as_bytes();
-            text.windows(term.len()).any(|window| window == term)
-        })
     }
 }
 
@@ -235,39 +223,6 @@ pub(crate) fn empty_search_index(searchable_kinds: Option<&[u32]>) -> SearchInde
     }
 }
 
-pub(crate) fn search_candidate_indexes(
-    search_index: Option<&SearchIndex>,
-    filter: &Filter,
-) -> Result<Option<BTreeSet<usize>>, Box<dyn Error>> {
-    let Some(query) = &filter.search else {
-        return Ok(None);
-    };
-    let terms = text::search_terms(query);
-    if terms.is_empty() {
-        return Ok(None);
-    }
-
-    let Some(index) = search_index else {
-        return Err("missing search index".into());
-    };
-
-    let mut matched = BTreeSet::new();
-    for (term_index, term) in terms.iter().enumerate() {
-        let term_matches = search_index_term_matches(index, term.as_bytes());
-        if term_index == 0 {
-            matched = term_matches;
-        } else {
-            matched = matched.intersection(&term_matches).copied().collect();
-        }
-
-        if matched.is_empty() {
-            break;
-        }
-    }
-
-    Ok(Some(matched))
-}
-
 pub(crate) fn append_to_search_index(
     index: &mut SearchIndex,
     data: &[u8],
@@ -387,24 +342,6 @@ pub(crate) fn search_sidecar_is_current(
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(err) => Err(err.into()),
     }
-}
-
-pub(crate) fn search_bloom_may_match(
-    events_path: &Path,
-    filter: &Filter,
-) -> Result<bool, Box<dyn Error>> {
-    let Some(query) = &filter.search else {
-        return Ok(true);
-    };
-    let grams = search_bloom_query_grams(query);
-    if grams.is_empty() {
-        return Ok(true);
-    }
-
-    let path = search_index_path(events_path);
-    let bloom = read_search_bloom_trusted(events_path, &path)?;
-
-    Ok(grams.iter().all(|gram| bloom.contains(gram.as_bytes())))
 }
 
 #[cfg(test)]
@@ -569,53 +506,6 @@ pub(crate) fn read_event_packet_at(
     EventPacket::from_data(data)
 }
 
-fn search_index_term_matches(index: &SearchIndex, term: &[u8]) -> BTreeSet<usize> {
-    if term.is_empty() {
-        return (0..index.offsets.len().saturating_sub(1)).collect();
-    }
-
-    let finder = Finder::new(term);
-    let text = index.text.as_slice();
-    let mut matches = BTreeSet::new();
-    let mut start = 0;
-    while let Some(found) = finder.find(&text[start..]) {
-        let position = start + found;
-        let Some(event_index) = search_index_event_at(&index.offsets, position as u64) else {
-            break;
-        };
-        let end = index.offsets.get(event_index + 1) as usize;
-        if position + term.len() <= end {
-            matches.insert(event_index);
-        }
-        start = end;
-    }
-    matches
-}
-
-fn search_index_event_at(offsets: &SearchIndexOffsets, position: u64) -> Option<usize> {
-    if offsets.len() < 2 {
-        return None;
-    }
-
-    let mut low = 0;
-    let mut high = offsets.len();
-    while low < high {
-        let middle = low + (high - low) / 2;
-        if offsets.get(middle) <= position {
-            low = middle + 1;
-        } else {
-            high = middle;
-        }
-    }
-    let insertion = low;
-    let index = insertion.checked_sub(1)?;
-    if index + 1 < offsets.len() {
-        Some(index)
-    } else {
-        None
-    }
-}
-
 fn write_search_index_parts(
     path: &Path,
     fingerprint: EventsFingerprint,
@@ -758,16 +648,6 @@ fn bloom_hashes(bytes: &[u8]) -> (u64, u64) {
         hash2 = hash2.wrapping_mul(FNV_PRIME);
     }
     (hash1, hash2 | 1)
-}
-
-fn search_bloom_query_grams(query: &str) -> Vec<String> {
-    let mut grams = Vec::new();
-    for term in text::search_terms(query) {
-        append_search_bloom_grams(&term, &mut grams);
-    }
-    grams.sort();
-    grams.dedup();
-    grams
 }
 
 fn append_search_bloom_grams(term: &str, grams: &mut Vec<String>) {

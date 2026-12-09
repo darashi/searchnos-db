@@ -171,21 +171,6 @@ impl VisibilityStore {
         Ok(())
     }
 
-    pub(crate) fn retain_visible(
-        &self,
-        packets: &mut Vec<EventPacket>,
-    ) -> Result<(), Box<dyn Error>> {
-        let txn = self.env.begin_ro_txn()?;
-        let mut visible = Vec::with_capacity(packets.len());
-        for packet in packets.drain(..) {
-            if self.is_visible_in_txn(&txn, &packet)? {
-                visible.push(packet);
-            }
-        }
-        *packets = visible;
-        Ok(())
-    }
-
     pub(crate) fn is_visible(&self, packet: &EventPacket) -> Result<bool, Box<dyn Error>> {
         let txn = self.env.begin_ro_txn()?;
         self.is_visible_in_txn(&txn, packet)

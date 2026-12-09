@@ -6,7 +6,6 @@ use crate::nostr::Filter;
 
 mod batched_query;
 mod compaction;
-mod cursor;
 mod event;
 mod hot;
 mod partition;
@@ -16,7 +15,6 @@ mod reindex;
 mod reindex_runner;
 mod search;
 mod sidecar_queue;
-mod streaming_query;
 mod text;
 mod visibility;
 use event::EventPacket;
@@ -59,8 +57,14 @@ impl Storage {
         filters: &[Filter],
         mut emit: impl FnMut(Vec<u8>) -> Result<(), Box<dyn Error>>,
     ) -> Result<(), Box<dyn Error>> {
-        self.hot_events
-            .query_streaming(filters, |packet| emit(packet.data))
+        self.hot_events.query_streaming_batch(
+            &[filters],
+            |_| true,
+            |packet, _| {
+                emit(packet.data)?;
+                Ok(Vec::new())
+            },
+        )
     }
 
     pub(crate) fn query_streaming_batch(

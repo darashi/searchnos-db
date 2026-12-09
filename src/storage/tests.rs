@@ -1237,9 +1237,10 @@ fn reindex_rebuilds_sidecar_when_searchable_kinds_change() {
 
     let storage = Storage::open_at_with_searchable_kinds(&dir, 1, None, Some(&[2])).unwrap();
 
+    // Until reindex, search follows the text the stale sidecar indexed.
     assert_eq!(
         storage.query(&[Filter::new().search("target")]).unwrap(),
-        Vec::<Vec<u8>>::new()
+        vec![kind1]
     );
 
     storage.reindex().unwrap();

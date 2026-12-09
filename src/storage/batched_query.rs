@@ -296,7 +296,7 @@ impl HotEvents {
             invalid_search_sidecars = stats.invalid_search_sidecars,
             rebuilt_search_sidecars = stats.rebuilt_search_sidecars,
             elapsed_ms = started_at.elapsed().as_millis(),
-            "processed batched subscription snapshots"
+            "processed batched queries"
         );
 
         Ok(())

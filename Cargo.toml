@@ -9,7 +9,6 @@ futures-core = "0.3"
 lmdb = "0.8.0"
 # lmdb does not re-export the cursor op constants (MDB_SET_RANGE, MDB_NEXT).
 lmdb-sys = "0.8.0"
-memchr = "2.8"
 memmap2 = "0.9"
 ndb = { package = "ndb-note-rs", git = "https://github.com/darashi/ndb-note-rs" }
 nostrwire = { git = "https://github.com/darashi/nostrwire" }
