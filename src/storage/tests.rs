@@ -849,6 +849,19 @@ fn assert_visible(storage: &Storage, filter: Filter, search: &str, expected: &[V
 }
 
 #[test]
+fn an_event_in_both_hot_and_a_partition_counts_once_toward_the_limit() {
+    let storage = Storage::open_at(test_dir("duplicate-hot-partition"), 1 << 20).unwrap();
+    let older = note_with("00", "aa", 10, 1, "[]", "shared text");
+    let newer = note_with("11", "aa", 20, 1, "[]", "shared text");
+    storage.append_packet(&older).unwrap();
+    storage.append_packet(&newer).unwrap();
+    storage.compact().unwrap();
+    storage.append_packet(&newer).unwrap();
+
+    assert_visible(&storage, Filter::new().limit(2), "shared", &[newer, older]);
+}
+
+#[test]
 fn queries_hide_superseded_replaceable_events_wherever_they_are_stored() {
     let older = note_with("00", "aa", 10, 0, "[]", r#"{"name":"profile old"}"#);
     let newer = note_with("11", "aa", 20, 0, "[]", r#"{"name":"profile new"}"#);

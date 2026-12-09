@@ -231,7 +231,6 @@ impl HotEvents {
             let mut hot_candidates = hot_candidates.into_iter().peekable();
             let mut partition_candidate = None;
             let mut partition_finished = false;
-            let mut seen = BTreeSet::new();
 
             loop {
                 let (requested_groups, include_non_search) = requested_searches_for_day(
@@ -268,9 +267,6 @@ impl HotEvents {
                         .take()
                         .expect("partition candidate exists")
                 };
-                if !seen.insert(candidate.packet.id) {
-                    continue;
-                }
                 emit_candidate(
                     candidate,
                     unix_day,
@@ -570,6 +566,16 @@ fn emit_candidate(
         if !candidate
             .packet
             .matches_filter_without_search(state.filter)?
+        {
+            continue;
+        }
+        // The same event can come from both the hot file and a partition. Its
+        // second copy must not use up the limit of a query that already sent it.
+        let query_index = state.query_index;
+        if !query_indexes.contains(&query_index)
+            && query_states[query_index]
+                .emitted
+                .contains(&candidate.packet.id)
         {
             continue;
         }
