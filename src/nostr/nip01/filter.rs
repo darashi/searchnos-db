@@ -97,6 +97,20 @@ impl Filter {
         Ok(filters.into_iter().map(Self::from).collect())
     }
 
+    /// NIP-01: a filter with an empty list matches no events.
+    pub(crate) fn can_match(&self) -> bool {
+        self.ids.as_ref().is_none_or(|ids| !ids.is_empty())
+            && self
+                .authors
+                .as_ref()
+                .is_none_or(|authors| !authors.is_empty())
+            && self.kinds.as_ref().is_none_or(|kinds| !kinds.is_empty())
+            && self
+                .generic_tags
+                .iter()
+                .all(|(_, values)| !values.is_empty())
+    }
+
     /// Encode filters as the JSON array that [`Filter::from_json`] parses.
     #[cfg(test)]
     pub fn to_json(filters: &[Self]) -> String {
@@ -134,8 +148,6 @@ impl From<nostrwire::Filter> for Filter {
             generic_tags: filter
                 .tags
                 .into_iter()
-                // An empty value list sets no condition.
-                .filter(|(_, values)| !values.is_empty())
                 .map(|(name, values)| {
                     let name = name.as_str().chars().next().expect("a one-letter name");
                     (name, values.into_iter().collect())

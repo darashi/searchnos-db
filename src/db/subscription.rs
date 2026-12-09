@@ -81,9 +81,7 @@ impl SubscriptionManager {
         let guard = self.inner.entries.lock().expect("subscriptions poisoned");
         guard
             .iter()
-            .filter(|entry| {
-                entry.filters.is_empty() || entry.filters.iter().any(&mut matches_filter)
-            })
+            .filter(|entry| entry.filters.iter().any(&mut matches_filter))
             .map(|entry| (entry.id, entry.sender.clone()))
             .collect()
     }

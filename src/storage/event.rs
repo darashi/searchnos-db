@@ -62,22 +62,22 @@ fn matches_ids(filter: &Filter, note: &NdbNote<'_>) -> bool {
     filter
         .ids
         .as_ref()
-        .is_none_or(|ids| ids.is_empty() || ids.iter().any(|id| id.as_bytes() == note.id()))
+        .is_none_or(|ids| ids.iter().any(|id| id.as_bytes() == note.id()))
 }
 
 fn matches_authors(filter: &Filter, note: &NdbNote<'_>) -> bool {
     filter.authors.as_ref().is_none_or(|authors| {
-        authors.is_empty()
-            || authors
-                .iter()
-                .any(|author| author.as_bytes() == note.pubkey())
+        authors
+            .iter()
+            .any(|author| author.as_bytes() == note.pubkey())
     })
 }
 
 fn matches_kinds(filter: &Filter, note: &NdbNote<'_>) -> bool {
-    filter.kinds.as_ref().is_none_or(|kinds| {
-        kinds.is_empty() || kinds.iter().any(|kind| kind.as_u32() == note.kind())
-    })
+    filter
+        .kinds
+        .as_ref()
+        .is_none_or(|kinds| kinds.iter().any(|kind| kind.as_u32() == note.kind()))
 }
 
 fn matches_since(filter: &Filter, note: &NdbNote<'_>) -> bool {
@@ -94,10 +94,6 @@ fn matches_until(filter: &Filter, note: &NdbNote<'_>) -> bool {
 
 fn matches_tags(filter: &Filter, note: &NdbNote<'_>) -> Result<bool, Box<dyn Error>> {
     for (tag_name, values) in &filter.generic_tags {
-        if values.is_empty() {
-            continue;
-        }
-
         let mut found = false;
         for tag in note.tags() {
             let tag = tag?;

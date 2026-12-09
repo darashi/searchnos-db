@@ -516,7 +516,15 @@ impl SearchnosDB {
         filters_json: &str,
     ) -> Result<Vec<Filter>, SearchnosDBError> {
         let filters = Self::parse_filters_json(filters_json)?;
-        Ok(self.normalized_filters_or_default(&filters))
+        if filters.is_empty() {
+            return Ok(vec![self.normalize_filter(&Filter::new())]);
+        }
+        // Drop filters that cannot match, so no query scans storage for them.
+        Ok(filters
+            .iter()
+            .filter(|filter| filter.can_match())
+            .map(|filter| self.normalize_filter(filter))
+            .collect())
     }
 
     fn effective_limit(&self, provided: Option<usize>) -> Option<usize> {
@@ -531,17 +539,6 @@ impl SearchnosDB {
         let mut normalized = filter.clone();
         normalized.limit = self.effective_limit(filter.limit);
         normalized
-    }
-
-    fn normalized_filters_or_default(&self, filters: &[Filter]) -> Vec<Filter> {
-        if filters.is_empty() {
-            vec![self.normalize_filter(&Filter::new())]
-        } else {
-            filters
-                .iter()
-                .map(|filter| self.normalize_filter(filter))
-                .collect()
-        }
     }
 
     fn parse_filters_json(filters_json: &str) -> Result<Vec<Filter>, SearchnosDBError> {
