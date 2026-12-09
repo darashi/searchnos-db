@@ -120,11 +120,7 @@ impl HotEvents {
                         }
 
                         if query_partition {
-                            match search_bloom_may_match(
-                                &partition_path,
-                                state.filter,
-                                self.searchable_kinds.as_deref(),
-                            ) {
+                            match search_bloom_may_match(&partition_path, state.filter) {
                                 Ok(true) => {}
                                 Ok(false) => {
                                     state.bloom_skipped_partitions += 1;
@@ -151,7 +147,6 @@ impl HotEvents {
                                             match search_bloom_may_match(
                                                 &partition_path,
                                                 state.filter,
-                                                self.searchable_kinds.as_deref(),
                                             ) {
                                                 Ok(true) => {}
                                                 Ok(false) => {

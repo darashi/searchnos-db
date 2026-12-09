@@ -320,13 +320,7 @@ impl HotEvents {
             stats.rebuilt_search_sidecars += 1;
         }
 
-        match read_batched_search_index_once(
-            path,
-            self.searchable_kinds.as_deref(),
-            groups,
-            requested_groups,
-            stats,
-        ) {
+        match read_batched_search_index_once(path, groups, requested_groups, stats) {
             Ok(result) => Ok(result),
             Err(err) => {
                 stats.invalid_search_sidecars += 1;
@@ -346,13 +340,7 @@ impl HotEvents {
                     return Ok((None, vec![false; groups.len()]));
                 }
                 stats.rebuilt_search_sidecars += 1;
-                match read_batched_search_index_once(
-                    path,
-                    self.searchable_kinds.as_deref(),
-                    groups,
-                    requested_groups,
-                    stats,
-                ) {
+                match read_batched_search_index_once(path, groups, requested_groups, stats) {
                     Ok(result) => Ok(result),
                     Err(err) => {
                         warn!(
@@ -535,12 +523,11 @@ impl<'a> PartitionCandidateSource<'a> {
 
 fn read_batched_search_index_once(
     path: &Path,
-    searchable_kinds: Option<&[u32]>,
     groups: &[SearchGroup],
     requested_groups: &[bool],
     stats: &mut BatchedQueryStats,
 ) -> Result<PartitionSearch, Box<dyn Error>> {
-    let bloom = read_search_bloom_for_events(path, searchable_kinds)?;
+    let bloom = read_search_bloom_for_events(path)?;
     let mut enabled_groups = requested_groups.to_vec();
     for (group_index, enabled) in enabled_groups.iter_mut().enumerate() {
         if *enabled && !bloom.may_match_terms(&groups[group_index].terms) {
@@ -552,7 +539,7 @@ fn read_batched_search_index_once(
         return Ok((None, enabled_groups));
     }
 
-    let indexed = read_search_index_for_events(path, searchable_kinds)?;
+    let indexed = read_search_index_for_events(path)?;
     stats.searched_partitions += 1;
     Ok((Some(indexed), enabled_groups))
 }

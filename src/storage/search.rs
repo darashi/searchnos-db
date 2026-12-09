@@ -361,15 +361,16 @@ pub(crate) fn write_built_search_index(
 /// Open the events file, then read its sidecar and check it against that open
 /// file, so a compaction that renames both between the two reads cannot pair
 /// the index with the other version of the events.
+///
+/// The sidecar may come from other text rules. Queries still search it until
+/// reindex rebuilds it, rather than rebuilding every stale sidecar they reach.
 pub(crate) fn read_search_index_for_events(
     events_path: &Path,
-    searchable_kinds: Option<&[u32]>,
 ) -> Result<(File, SearchIndex), Box<dyn Error>> {
-    let expected_text_rules_hash = text::text_rules_hash(searchable_kinds);
     let search_path = search_index_path(events_path);
     let events = File::open(events_path)?;
     let events_len = events.metadata()?.len();
-    let index = read_search_index_trusted(events_len, &search_path, expected_text_rules_hash)?;
+    let index = read_search_index_trusted(events_len, &search_path)?;
     Ok((events, index))
 }
 
@@ -378,7 +379,11 @@ pub(crate) fn search_sidecar_is_current(
     searchable_kinds: Option<&[u32]>,
 ) -> Result<bool, Box<dyn Error>> {
     match fs::metadata(search_index_path(events_path)) {
-        Ok(_) => Ok(read_search_index_for_events(events_path, searchable_kinds).is_ok()),
+        Ok(_) => Ok(
+            read_search_index_for_events(events_path).is_ok_and(|(_, index)| {
+                index.text_rules_hash == text::text_rules_hash(searchable_kinds)
+            }),
+        ),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(err) => Err(err.into()),
     }
@@ -387,7 +392,6 @@ pub(crate) fn search_sidecar_is_current(
 pub(crate) fn search_bloom_may_match(
     events_path: &Path,
     filter: &Filter,
-    searchable_kinds: Option<&[u32]>,
 ) -> Result<bool, Box<dyn Error>> {
     let Some(query) = &filter.search else {
         return Ok(true);
@@ -397,9 +401,8 @@ pub(crate) fn search_bloom_may_match(
         return Ok(true);
     }
 
-    let expected_text_rules_hash = text::text_rules_hash(searchable_kinds);
     let path = search_index_path(events_path);
-    let bloom = read_search_bloom_trusted(events_path, &path, expected_text_rules_hash)?;
+    let bloom = read_search_bloom_trusted(events_path, &path)?;
 
     Ok(grams.iter().all(|gram| bloom.contains(gram.as_bytes())))
 }
@@ -408,17 +411,12 @@ pub(crate) fn search_bloom_may_match(
 pub(crate) fn read_search_index(
     path: &Path,
     expected: EventsFingerprint,
-    expected_text_rules_hash: u64,
 ) -> Result<SearchIndex, Box<dyn Error>> {
-    read_search_index_inner(path, Some(expected), expected_text_rules_hash)
+    read_search_index_inner(path, Some(expected))
 }
 
-fn read_search_index_trusted(
-    events_len: u64,
-    path: &Path,
-    expected_text_rules_hash: u64,
-) -> Result<SearchIndex, Box<dyn Error>> {
-    let index = read_search_index_inner(path, None, expected_text_rules_hash)?;
+fn read_search_index_trusted(events_len: u64, path: &Path) -> Result<SearchIndex, Box<dyn Error>> {
+    let index = read_search_index_inner(path, None)?;
     if index.fingerprint.bytes != events_len {
         return Err("search index packet length mismatch".into());
     }
@@ -427,17 +425,14 @@ fn read_search_index_trusted(
 
 pub(crate) fn read_search_bloom_for_events(
     events_path: &Path,
-    searchable_kinds: Option<&[u32]>,
 ) -> Result<SearchBloom, Box<dyn Error>> {
-    let expected_text_rules_hash = text::text_rules_hash(searchable_kinds);
     let path = search_index_path(events_path);
-    read_search_bloom_trusted(events_path, &path, expected_text_rules_hash)
+    read_search_bloom_trusted(events_path, &path)
 }
 
 fn read_search_bloom_trusted(
     events_path: &Path,
     path: &Path,
-    expected_text_rules_hash: u64,
 ) -> Result<SearchBloom, Box<dyn Error>> {
     let file = File::open(path)?;
     // The mapping is read-only and only the fixed-size Bloom section is used.
@@ -451,15 +446,11 @@ fn read_search_bloom_trusted(
     let count = read_u64_from(&mmap, &mut position)? as usize;
     let bytes = read_u64_from(&mmap, &mut position)?;
     read_u64_from(&mmap, &mut position)?;
-    let text_rules_hash = read_u64_from(&mmap, &mut position)?;
+    read_u64_from(&mmap, &mut position)?;
 
     if bytes != std::fs::metadata(events_path)?.len() {
         return Err("search index packet length mismatch".into());
     }
-    if text_rules_hash != expected_text_rules_hash {
-        return Err("search index searchable kinds mismatch".into());
-    }
-
     position = checked_advance(position, count, SEARCH_INDEX_RECORD_BYTES)?;
     position = checked_advance(position, count + 1, size_of::<u64>())?;
     let bloom_offset = position;
@@ -475,7 +466,6 @@ fn read_search_bloom_trusted(
 fn read_search_index_inner(
     path: &Path,
     expected: Option<EventsFingerprint>,
-    expected_text_rules_hash: u64,
 ) -> Result<SearchIndex, Box<dyn Error>> {
     let file = File::open(path)?;
     // The mapping is read-only and the index is validated before it is used.
@@ -526,9 +516,6 @@ fn read_search_index_inner(
     }
     if expected.is_some_and(|expected| fingerprint != expected) {
         return Err("search index fingerprint mismatch".into());
-    }
-    if text_rules_hash != expected_text_rules_hash {
-        return Err("search index searchable kinds mismatch".into());
     }
     validate_search_index_records(&records, fingerprint.bytes)?;
 

@@ -1226,9 +1226,15 @@ fn reindex_rebuilds_sidecar_when_searchable_kinds_change() {
 
     assert_eq!(
         storage.query(&[Filter::new().search("target")]).unwrap(),
+        Vec::<Vec<u8>>::new()
+    );
+
+    storage.reindex().unwrap();
+
+    assert_eq!(
+        storage.query(&[Filter::new().search("target")]).unwrap(),
         vec![kind2]
     );
-    assert!(search_index_path(&partition_path(&dir.join("partitions"), 1)).exists());
 }
 
 #[test]
@@ -1641,8 +1647,7 @@ fn query_rebuilds_invalid_search_sidecar() {
             &search_path,
             events_fingerprint(
                 &read_event_packets_from_path(&partition_path(&partitions_dir, 1)).unwrap()
-            ),
-            text::text_rules_hash(None)
+            )
         )
         .is_ok()
     );
@@ -1681,8 +1686,7 @@ fn open_rebuilds_invalid_search_sidecar() {
             &search_path,
             events_fingerprint(
                 &read_event_packets_from_path(&partition_path(&partitions_dir, 1)).unwrap()
-            ),
-            text::text_rules_hash(None)
+            )
         )
         .is_ok()
     );

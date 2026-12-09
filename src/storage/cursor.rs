@@ -70,7 +70,7 @@ impl PacketCursor {
         visibility_store: &Arc<VisibilityStore>,
     ) -> Result<Option<Self>, Box<dyn Error>> {
         if filter_has_search_terms(filter) {
-            let (file, index) = read_search_index_for_events(path, searchable_kinds)
+            let (file, index) = read_search_index_for_events(path)
                 .map_err(|err| error_with_path("read search index for events", path, err))?;
             let search_terms = filter
                 .search
