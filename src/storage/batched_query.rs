@@ -244,6 +244,9 @@ impl HotEvents {
                         &requested_groups,
                         include_non_search,
                         &mut search_matcher,
+                        |packet| {
+                            wanted_without_search(packet, unix_day, &filter_states, &query_states)
+                        },
                     )?;
                     partition_finished = partition_candidate.is_none();
                 }
@@ -428,6 +431,25 @@ fn requested_searches_for_day(
     (groups, include_non_search)
 }
 
+fn wanted_without_search(
+    packet: &EventPacket,
+    unix_day: u64,
+    filter_states: &[BatchedFilterState<'_>],
+    query_states: &[BatchedQueryState],
+) -> Result<bool, Box<dyn Error>> {
+    for state in filter_states {
+        if state.search_group.is_none()
+            && state.remaining != Some(0)
+            && query_states[state.query_index].active
+            && partition_day_overlaps_filter(unix_day, state.filter)
+            && packet.matches_filter_without_search(state.filter)?
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 fn hot_candidates(
     hot: Vec<(usize, EventPacket)>,
     search_index: &SearchIndex,
@@ -481,6 +503,7 @@ impl<'a> PartitionCandidateSource<'a> {
         requested_groups: &[bool],
         include_non_search: bool,
         matcher: &mut SearchMatcher,
+        mut wanted_without_search: impl FnMut(&EventPacket) -> Result<bool, Box<dyn Error>>,
     ) -> Result<Option<Candidate>, Box<dyn Error>> {
         match self {
             Self::Indexed {
@@ -511,10 +534,18 @@ impl<'a> PartitionCandidateSource<'a> {
                 if !include_non_search {
                     return Ok(None);
                 }
-                Ok(read_event_packet(file)?.map(|packet| Candidate {
-                    packet,
-                    search_groups: Vec::new(),
-                }))
+                // Only filters without search read a partition this way, so a
+                // packet none of them wants is skipped here, before the
+                // per-candidate work.
+                while let Some(packet) = read_event_packet(file)? {
+                    if wanted_without_search(&packet)? {
+                        return Ok(Some(Candidate {
+                            packet,
+                            search_groups: Vec::new(),
+                        }));
+                    }
+                }
+                Ok(None)
             }
             Self::Empty => Ok(None),
         }
