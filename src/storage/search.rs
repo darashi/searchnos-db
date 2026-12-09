@@ -22,7 +22,7 @@ const SEARCH_BLOOM_HASHES: u64 = 7;
 #[derive(Clone)]
 pub(crate) struct SearchIndex {
     fingerprint: EventsFingerprint,
-    searchable_kinds_hash: u64,
+    text_rules_hash: u64,
     records: SearchIndexRecords,
     offsets: SearchIndexOffsets,
     bloom: SearchBloom,
@@ -227,7 +227,7 @@ pub(crate) fn empty_search_index(searchable_kinds: Option<&[u32]>) -> SearchInde
             bytes: 0,
             hash: FNV_OFFSET_BASIS,
         },
-        searchable_kinds_hash: text::searchable_kinds_hash(searchable_kinds),
+        text_rules_hash: text::text_rules_hash(searchable_kinds),
         records: SearchIndexRecords::empty(),
         offsets: SearchIndexOffsets::with_zero(),
         bloom: SearchBloom::empty(),
@@ -316,7 +316,7 @@ pub(crate) fn build_search_index(
     }
     Ok(SearchIndex {
         fingerprint: events_fingerprint(packets),
-        searchable_kinds_hash: text::searchable_kinds_hash(searchable_kinds),
+        text_rules_hash: text::text_rules_hash(searchable_kinds),
         records,
         offsets,
         bloom: SearchBloom::Owned(search_bloom_bits(&text)),
@@ -350,7 +350,7 @@ pub(crate) fn write_built_search_index(
     write_search_index_parts(
         path,
         index.fingerprint,
-        index.searchable_kinds_hash,
+        index.text_rules_hash,
         index.records.as_slice(),
         index.offsets.as_slice(),
         index.bloom.as_slice(),
@@ -365,12 +365,11 @@ pub(crate) fn read_search_index_for_events(
     events_path: &Path,
     searchable_kinds: Option<&[u32]>,
 ) -> Result<(File, SearchIndex), Box<dyn Error>> {
-    let expected_searchable_kinds_hash = text::searchable_kinds_hash(searchable_kinds);
+    let expected_text_rules_hash = text::text_rules_hash(searchable_kinds);
     let search_path = search_index_path(events_path);
     let events = File::open(events_path)?;
     let events_len = events.metadata()?.len();
-    let index =
-        read_search_index_trusted(events_len, &search_path, expected_searchable_kinds_hash)?;
+    let index = read_search_index_trusted(events_len, &search_path, expected_text_rules_hash)?;
     Ok((events, index))
 }
 
@@ -398,9 +397,9 @@ pub(crate) fn search_bloom_may_match(
         return Ok(true);
     }
 
-    let expected_searchable_kinds_hash = text::searchable_kinds_hash(searchable_kinds);
+    let expected_text_rules_hash = text::text_rules_hash(searchable_kinds);
     let path = search_index_path(events_path);
-    let bloom = read_search_bloom_trusted(events_path, &path, expected_searchable_kinds_hash)?;
+    let bloom = read_search_bloom_trusted(events_path, &path, expected_text_rules_hash)?;
 
     Ok(grams.iter().all(|gram| bloom.contains(gram.as_bytes())))
 }
@@ -409,17 +408,17 @@ pub(crate) fn search_bloom_may_match(
 pub(crate) fn read_search_index(
     path: &Path,
     expected: EventsFingerprint,
-    expected_searchable_kinds_hash: u64,
+    expected_text_rules_hash: u64,
 ) -> Result<SearchIndex, Box<dyn Error>> {
-    read_search_index_inner(path, Some(expected), expected_searchable_kinds_hash)
+    read_search_index_inner(path, Some(expected), expected_text_rules_hash)
 }
 
 fn read_search_index_trusted(
     events_len: u64,
     path: &Path,
-    expected_searchable_kinds_hash: u64,
+    expected_text_rules_hash: u64,
 ) -> Result<SearchIndex, Box<dyn Error>> {
-    let index = read_search_index_inner(path, None, expected_searchable_kinds_hash)?;
+    let index = read_search_index_inner(path, None, expected_text_rules_hash)?;
     if index.fingerprint.bytes != events_len {
         return Err("search index packet length mismatch".into());
     }
@@ -430,15 +429,15 @@ pub(crate) fn read_search_bloom_for_events(
     events_path: &Path,
     searchable_kinds: Option<&[u32]>,
 ) -> Result<SearchBloom, Box<dyn Error>> {
-    let expected_searchable_kinds_hash = text::searchable_kinds_hash(searchable_kinds);
+    let expected_text_rules_hash = text::text_rules_hash(searchable_kinds);
     let path = search_index_path(events_path);
-    read_search_bloom_trusted(events_path, &path, expected_searchable_kinds_hash)
+    read_search_bloom_trusted(events_path, &path, expected_text_rules_hash)
 }
 
 fn read_search_bloom_trusted(
     events_path: &Path,
     path: &Path,
-    expected_searchable_kinds_hash: u64,
+    expected_text_rules_hash: u64,
 ) -> Result<SearchBloom, Box<dyn Error>> {
     let file = File::open(path)?;
     // The mapping is read-only and only the fixed-size Bloom section is used.
@@ -452,12 +451,12 @@ fn read_search_bloom_trusted(
     let count = read_u64_from(&mmap, &mut position)? as usize;
     let bytes = read_u64_from(&mmap, &mut position)?;
     read_u64_from(&mmap, &mut position)?;
-    let searchable_kinds_hash = read_u64_from(&mmap, &mut position)?;
+    let text_rules_hash = read_u64_from(&mmap, &mut position)?;
 
     if bytes != std::fs::metadata(events_path)?.len() {
         return Err("search index packet length mismatch".into());
     }
-    if searchable_kinds_hash != expected_searchable_kinds_hash {
+    if text_rules_hash != expected_text_rules_hash {
         return Err("search index searchable kinds mismatch".into());
     }
 
@@ -476,7 +475,7 @@ fn read_search_bloom_trusted(
 fn read_search_index_inner(
     path: &Path,
     expected: Option<EventsFingerprint>,
-    expected_searchable_kinds_hash: u64,
+    expected_text_rules_hash: u64,
 ) -> Result<SearchIndex, Box<dyn Error>> {
     let file = File::open(path)?;
     // The mapping is read-only and the index is validated before it is used.
@@ -490,7 +489,7 @@ fn read_search_index_inner(
     let count = read_u64_from(&mmap, &mut position)? as usize;
     let bytes = read_u64_from(&mmap, &mut position)?;
     let hash = read_u64_from(&mmap, &mut position)?;
-    let searchable_kinds_hash = read_u64_from(&mmap, &mut position)?;
+    let text_rules_hash = read_u64_from(&mmap, &mut position)?;
     let fingerprint = EventsFingerprint {
         count: count as u64,
         bytes,
@@ -528,14 +527,14 @@ fn read_search_index_inner(
     if expected.is_some_and(|expected| fingerprint != expected) {
         return Err("search index fingerprint mismatch".into());
     }
-    if searchable_kinds_hash != expected_searchable_kinds_hash {
+    if text_rules_hash != expected_text_rules_hash {
         return Err("search index searchable kinds mismatch".into());
     }
     validate_search_index_records(&records, fingerprint.bytes)?;
 
     Ok(SearchIndex {
         fingerprint,
-        searchable_kinds_hash,
+        text_rules_hash,
         records,
         offsets,
         bloom: SearchBloom::Mapped {
@@ -633,7 +632,7 @@ fn search_index_event_at(offsets: &SearchIndexOffsets, position: u64) -> Option<
 fn write_search_index_parts(
     path: &Path,
     fingerprint: EventsFingerprint,
-    searchable_kinds_hash: u64,
+    text_rules_hash: u64,
     records: &[SearchIndexRecord],
     offsets: &[u64],
     bloom: &[u8],
@@ -648,7 +647,7 @@ fn write_search_index_parts(
     file.write_all(&fingerprint.count.to_le_bytes())?;
     file.write_all(&fingerprint.bytes.to_le_bytes())?;
     file.write_all(&fingerprint.hash.to_le_bytes())?;
-    file.write_all(&searchable_kinds_hash.to_le_bytes())?;
+    file.write_all(&text_rules_hash.to_le_bytes())?;
     for record in records {
         file.write_all(&record.packet_offset.to_le_bytes())?;
         file.write_all(&record.packet_len.to_le_bytes())?;

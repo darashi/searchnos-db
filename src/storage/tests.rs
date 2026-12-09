@@ -1642,7 +1642,7 @@ fn query_rebuilds_invalid_search_sidecar() {
             events_fingerprint(
                 &read_event_packets_from_path(&partition_path(&partitions_dir, 1)).unwrap()
             ),
-            text::searchable_kinds_hash(None)
+            text::text_rules_hash(None)
         )
         .is_ok()
     );
@@ -1682,7 +1682,7 @@ fn open_rebuilds_invalid_search_sidecar() {
             events_fingerprint(
                 &read_event_packets_from_path(&partition_path(&partitions_dir, 1)).unwrap()
             ),
-            text::searchable_kinds_hash(None)
+            text::text_rules_hash(None)
         )
         .is_ok()
     );

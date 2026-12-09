@@ -13,8 +13,14 @@ pub(crate) fn normalize_searchable_kinds(searchable_kinds: Option<&[u32]>) -> Op
     Some(searchable_kinds)
 }
 
-pub(crate) fn searchable_kinds_hash(searchable_kinds: Option<&[u32]>) -> u64 {
+/// Raise this whenever the text extracted for search changes, so sidecars
+/// written under the earlier rules no longer look current.
+const TEXT_RULES_VERSION: u32 = 1;
+
+pub(crate) fn text_rules_hash(searchable_kinds: Option<&[u32]>) -> u64 {
     let mut hash = FNV_OFFSET_BASIS;
+    update_hash(&mut hash, b"version");
+    update_hash(&mut hash, &TEXT_RULES_VERSION.to_le_bytes());
     match normalize_searchable_kinds(searchable_kinds) {
         None => update_hash(&mut hash, b"all"),
         Some(kinds) => {
