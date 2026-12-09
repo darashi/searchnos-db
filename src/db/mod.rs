@@ -807,6 +807,54 @@ mod tests {
         assert_eq!(query(&db, &filters), vec![RUST]);
     }
 
+    const EMPTY_LIST_FILTERS: [&str; 4] = [
+        r#"{"ids":[]}"#,
+        r#"{"authors":[]}"#,
+        r#"{"kinds":[]}"#,
+        r##"{"#t":[]}"##,
+    ];
+
+    #[test]
+    fn queries_match_nothing_for_a_filter_with_an_empty_list() {
+        let (_dir, db) = open_test_db();
+        db.insert_event_json(RUST, InsertOptions::default())
+            .expect("insert failed");
+        let rust_id = nostrwire::Event::from_json(RUST).unwrap().id;
+        let rust_only = format!(r#"{{"ids":["{}"]}}"#, nostrwire::hex::encode(&rust_id));
+
+        for filter in EMPTY_LIST_FILTERS {
+            assert_eq!(
+                db.query(&format!("[{filter}]")).unwrap(),
+                Vec::<String>::new(),
+                "{filter}"
+            );
+            assert_eq!(
+                db.query(&format!("[{filter},{rust_only}]")).unwrap(),
+                vec![RUST],
+                "{filter}"
+            );
+        }
+    }
+
+    #[test]
+    fn subscriptions_match_nothing_for_a_filter_with_an_empty_list() {
+        let (_dir, db) = open_test_db();
+        db.insert_event_json(RUST, InsertOptions::default())
+            .expect("insert failed");
+        let mut subscriptions =
+            EMPTY_LIST_FILTERS.map(|filter| db.subscribe(&format!("[{filter}]")).unwrap());
+        for subscription in &mut subscriptions {
+            wait_for_eose(subscription);
+        }
+
+        db.insert_event_json(NOSTR, InsertOptions::default())
+            .expect("insert failed");
+
+        for subscription in &mut subscriptions {
+            assert_no_live_item(subscription);
+        }
+    }
+
     #[test]
     fn stream_query_stops_when_the_callback_returns_false() {
         let (_dir, db) = open_test_db();
