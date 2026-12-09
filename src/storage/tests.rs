@@ -1688,37 +1688,45 @@ fn open_rebuilds_invalid_search_sidecar() {
     );
 }
 
-#[test]
-fn reindex_rebuilds_sidecars_written_under_earlier_text_rules() {
-    // The rules hash that sidecars carried before text rules were versioned.
+/// Compacts one searchable event and stamps its sidecar with the rules hash
+/// that sidecars carried before text rules were versioned.
+fn storage_with_sidecar_from_earlier_text_rules(name: &str) -> (Storage, Vec<u8>, PathBuf) {
     const UNVERSIONED_ALL_KINDS_HASH: u64 = 0xe6f0_9b19_0519_daa4;
     const RULES_HASH_OFFSET: u64 = 32;
 
-    let dir = test_dir("reindex-earlier-text-rules");
-    let partitions_dir = dir.join("partitions");
+    let dir = test_dir(name);
     let storage = Storage::open_at(&dir, 1).unwrap();
-    storage
-        .append_packet(&note_with(
-            "00",
-            "aa",
-            SECONDS_PER_DAY + 10,
-            1,
-            "[]",
-            "indexed text",
-        ))
-        .unwrap();
+    let event = note_with("00", "aa", SECONDS_PER_DAY + 10, 1, "[]", "indexed text");
+    storage.append_packet(&event).unwrap();
 
-    let search_path = search_index_path(&partition_path(&partitions_dir, 1));
+    let search_path = search_index_path(&partition_path(&dir.join("partitions"), 1));
     let mut sidecar = OpenOptions::new().write(true).open(&search_path).unwrap();
     sidecar.seek(SeekFrom::Start(RULES_HASH_OFFSET)).unwrap();
     sidecar
         .write_all(&UNVERSIONED_ALL_KINDS_HASH.to_le_bytes())
         .unwrap();
-    drop(sidecar);
+    (storage, event, search_path)
+}
+
+#[test]
+fn reindex_rebuilds_sidecars_written_under_earlier_text_rules() {
+    let (storage, _, _) =
+        storage_with_sidecar_from_earlier_text_rules("reindex-earlier-text-rules");
 
     let stats = storage.reindex().unwrap();
 
     assert_eq!((stats.files, stats.skipped_files), (1, 0));
+}
+
+#[test]
+fn queries_search_sidecars_from_earlier_text_rules_without_rebuilding_them() {
+    let (storage, event, search_path) =
+        storage_with_sidecar_from_earlier_text_rules("query-earlier-text-rules");
+    let stale_sidecar = fs::read(&search_path).unwrap();
+
+    assert_visible(&storage, Filter::new(), "indexed", &[event]);
+
+    assert_eq!(fs::read(&search_path).unwrap(), stale_sidecar);
 }
 
 fn packet(data: &[u8]) -> Vec<u8> {
