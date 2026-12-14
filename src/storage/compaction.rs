@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::error::Error;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, BufWriter, Seek, SeekFrom, Write};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
@@ -20,7 +20,7 @@ use super::search::{
 };
 use super::sidecar_queue::SidecarUpdateQueue;
 use super::visibility::{VisibilityStore, VisibilitySummary};
-use super::{CompactStats, HotState};
+use super::{CompactStats, HotState, IO_BUFFER_BYTES};
 
 pub(crate) struct CompactionContext {
     pub(crate) path: PathBuf,
@@ -318,7 +318,7 @@ fn merge_packets_into_partition(
     let mut new_packets = new_packets.into_iter().peekable();
 
     let mut existing_partition = match File::open(partition_path) {
-        Ok(file) => Some(file),
+        Ok(file) => Some(BufReader::with_capacity(IO_BUFFER_BYTES, file)),
         Err(err) if err.kind() == io::ErrorKind::NotFound => None,
         Err(err) => return Err(error_with_path("open events", partition_path, err)),
     };
@@ -331,11 +331,7 @@ fn merge_packets_into_partition(
     let tmp_path = tmp_partition_path(partition_path);
     let search_path = search_index_path(partition_path);
     let tmp_search_path = tmp_search_index_path(&search_path);
-    let mut tmp_partition = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(&tmp_path)?;
+    let mut tmp_partition = BufWriter::with_capacity(IO_BUFFER_BYTES, File::create(&tmp_path)?);
 
     let mut search_index = empty_search_index(searchable_kinds);
     let mut visibility_summary = VisibilitySummary::default();
@@ -374,8 +370,7 @@ fn merge_packets_into_partition(
         )?;
     }
 
-    tmp_partition.sync_all()?;
-    drop(tmp_partition);
+    tmp_partition.into_inner()?.sync_all()?;
     write_built_search_index(&tmp_search_path, &search_index)?;
     fs::rename(&tmp_path, partition_path)?;
     fs::rename(&tmp_search_path, search_path)?;
@@ -385,7 +380,7 @@ fn merge_packets_into_partition(
 }
 
 fn write_merged_packet(
-    partition: &mut File,
+    partition: &mut impl Write,
     search_index: &mut SearchIndex,
     visibility_summary: &mut VisibilitySummary,
     packet: &EventPacket,

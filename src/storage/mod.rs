@@ -21,6 +21,7 @@ use event::EventPacket;
 use hot::{HotEvents, HotState};
 
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
+const IO_BUFFER_BYTES: usize = 64 * 1024;
 
 const FIELD_SEPARATOR: &str = "\u{1f}";
 const SEARCH_INDEX_MAGIC: &[u8; 8] = b"SRCHSI01";

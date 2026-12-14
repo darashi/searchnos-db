@@ -1,6 +1,6 @@
 use std::error::Error;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::fs::{self, File};
+use std::io::{self, BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -8,7 +8,7 @@ use std::sync::Arc;
 use memmap2::Mmap;
 
 use super::text;
-use super::{EventPacket, FNV_OFFSET_BASIS, FNV_PRIME, SEARCH_INDEX_MAGIC};
+use super::{EventPacket, FNV_OFFSET_BASIS, FNV_PRIME, IO_BUFFER_BYTES, SEARCH_INDEX_MAGIC};
 
 const SEARCH_INDEX_RECORD_BYTES: usize = size_of::<u64>() + size_of::<u32>();
 const SEARCH_BLOOM_BYTES: usize = 256 * 1024;
@@ -26,8 +26,23 @@ pub(crate) struct SearchIndex {
 }
 
 impl SearchIndex {
-    pub(crate) fn record(&self, index: usize) -> SearchIndexRecord {
-        self.records.get(index)
+    pub(crate) fn read_packet(
+        &self,
+        reader: &mut BufReader<File>,
+        next_unread: usize,
+        index: usize,
+    ) -> Result<EventPacket, Box<dyn Error>> {
+        let record = self.records.get(index);
+        if index != next_unread {
+            let skip = record.packet_offset - self.records.get(next_unread).packet_offset;
+            if skip >= reader.buffer().len() as u64 {
+                // Seeking clears the buffer. Read just this hit to avoid read-ahead on sparse matches.
+                reader.seek(SeekFrom::Start(record.packet_offset))?;
+                return read_indexed_packet(reader.get_mut(), record.packet_len);
+            }
+            reader.consume(skip as usize);
+        }
+        read_indexed_packet(reader, record.packet_len)
     }
 
     pub(crate) fn record_count(&self) -> usize {
@@ -184,7 +199,7 @@ impl SearchIndexText {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct SearchIndexRecord {
+struct SearchIndexRecord {
     packet_offset: u64,
     packet_len: u32,
 }
@@ -489,19 +504,19 @@ pub(crate) fn events_fingerprint(packets: &[EventPacket]) -> EventsFingerprint {
     fingerprint
 }
 
-pub(crate) fn read_event_packet_at(
-    file: &mut File,
-    record: SearchIndexRecord,
+fn read_indexed_packet(
+    reader: &mut impl Read,
+    expected_len: u32,
 ) -> Result<EventPacket, Box<dyn Error>> {
-    file.seek(SeekFrom::Start(record.packet_offset))?;
-
-    let len = read_u32(file)?;
-    if len != record.packet_len {
+    let mut bytes = [0; size_of::<u32>()];
+    reader.read_exact(&mut bytes)?;
+    let len = u32::from_le_bytes(bytes);
+    if len != expected_len {
         return Err("search index packet length does not match events file".into());
     }
 
     let mut data = vec![0; len as usize];
-    file.read_exact(&mut data)?;
+    reader.read_exact(&mut data)?;
 
     EventPacket::from_data(data)
 }
@@ -515,11 +530,7 @@ fn write_search_index_parts(
     bloom: &[u8],
     text: &[u8],
 ) -> Result<(), Box<dyn Error>> {
-    let mut file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(true)
-        .open(path)?;
+    let mut file = BufWriter::with_capacity(IO_BUFFER_BYTES, File::create(path)?);
     file.write_all(SEARCH_INDEX_MAGIC)?;
     file.write_all(&fingerprint.count.to_le_bytes())?;
     file.write_all(&fingerprint.bytes.to_le_bytes())?;
@@ -534,7 +545,7 @@ fn write_search_index_parts(
     }
     file.write_all(bloom)?;
     file.write_all(text)?;
-    file.sync_all()?;
+    file.into_inner()?.sync_all()?;
     Ok(())
 }
 
@@ -676,12 +687,6 @@ fn validate_search_index_records(
         return Err("search index packet length mismatch".into());
     }
     Ok(())
-}
-
-fn read_u32(file: &mut File) -> io::Result<u32> {
-    let mut bytes = [0; size_of::<u32>()];
-    file.read_exact(&mut bytes)?;
-    Ok(u32::from_le_bytes(bytes))
 }
 
 fn read_bytes<'a>(

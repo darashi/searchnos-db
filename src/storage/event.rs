@@ -1,13 +1,13 @@
 use std::error::Error;
 use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, BufReader, Read, Seek, Write};
 use std::path::Path;
 
 use ndb::NdbNote;
 
 use crate::nostr::Filter;
 
-use super::{SECONDS_PER_DAY, text};
+use super::{IO_BUFFER_BYTES, SECONDS_PER_DAY, text};
 
 #[derive(Clone)]
 pub(crate) struct EventPacket {
@@ -167,28 +167,30 @@ pub(crate) fn error_with_path(
 }
 
 pub(crate) fn read_event_packets(file: &mut File) -> Result<Vec<EventPacket>, Box<dyn Error>> {
-    file.seek(SeekFrom::Start(0))?;
-
+    file.rewind()?;
+    let mut reader = BufReader::with_capacity(IO_BUFFER_BYTES, file);
     let mut packets = Vec::new();
-    while let Some(packet) = read_event_packet(file)? {
+    while let Some(packet) = read_event_packet(&mut reader)? {
         packets.push(packet);
     }
     Ok(packets)
 }
 
-pub(crate) fn read_event_packet(file: &mut File) -> Result<Option<EventPacket>, Box<dyn Error>> {
+pub(crate) fn read_event_packet(
+    reader: &mut impl Read,
+) -> Result<Option<EventPacket>, Box<dyn Error>> {
     let mut len_bytes = [0; size_of::<u32>()];
-    match file.read_exact(&mut len_bytes[..1]) {
+    match reader.read_exact(&mut len_bytes[..1]) {
         Ok(()) => {}
         Err(err) if err.kind() == io::ErrorKind::UnexpectedEof => return Ok(None),
         Err(err) => return Err(err.into()),
     }
-    file.read_exact(&mut len_bytes[1..])?;
+    reader.read_exact(&mut len_bytes[1..])?;
 
     let len = u32::from_le_bytes(len_bytes);
     // A damaged length prefix must not cause an unbounded allocation before reading.
     let mut data = Vec::with_capacity((len as usize).min(64 * 1024));
-    file.take(u64::from(len)).read_to_end(&mut data)?;
+    reader.take(u64::from(len)).read_to_end(&mut data)?;
     if data.len() != len as usize {
         return Err(
             io::Error::new(io::ErrorKind::UnexpectedEof, "incomplete event payload").into(),
@@ -200,9 +202,9 @@ pub(crate) fn read_event_packet(file: &mut File) -> Result<Option<EventPacket>, 
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err.to_string()).into())
 }
 
-pub(crate) fn write_packet(file: &mut File, data: &[u8]) -> io::Result<()> {
+pub(crate) fn write_packet(writer: &mut impl Write, data: &[u8]) -> io::Result<()> {
     let len = u32::try_from(data.len())
         .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
-    file.write_all(&len.to_le_bytes())?;
-    file.write_all(data)
+    writer.write_all(&len.to_le_bytes())?;
+    writer.write_all(data)
 }

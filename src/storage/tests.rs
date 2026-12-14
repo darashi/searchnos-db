@@ -630,6 +630,36 @@ fn batched_query_matches_independent_queries_across_search_terms_and_filters() {
 }
 
 #[test]
+fn mixed_query_skips_buffered_and_distant_packets_after_reaching_a_limit() {
+    let dir = test_dir("mixed-query-read-ahead");
+    let storage = Storage::open_at(&dir, u64::MAX).unwrap();
+    let newest = note("00", 60);
+    let nearby = note_with("22", "aa", 40, 1, "[]", "target nearby");
+    let large = note_with("33", "aa", 30, 1, "[]", &"x".repeat(IO_BUFFER_BYTES));
+    let distant = note_with("44", "aa", 20, 1, "[]", "target distant");
+    let adjacent = note_with("55", "aa", 10, 1, "[]", "target adjacent");
+    for event in [
+        &newest,
+        &note("11", 50),
+        &nearby,
+        &large,
+        &distant,
+        &adjacent,
+    ] {
+        storage.append_packet(event).unwrap();
+    }
+    storage.compact().unwrap();
+
+    let filters = [Filter::new().limit(1), Filter::new().search("target")];
+    assert_eq!(
+        storage.query(&filters).unwrap(),
+        vec![newest, nearby, distant, adjacent]
+    );
+    drop(storage);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn search_matches_single_character_inside_a_word_after_compaction() {
     let dir = test_dir("search-single-character");
     let storage = Storage::open_at(&dir, 1).unwrap();

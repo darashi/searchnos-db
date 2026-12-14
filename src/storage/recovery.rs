@@ -1,23 +1,28 @@
 use std::error::Error;
 use std::fs::{File, OpenOptions};
-use std::io::{self, Seek, SeekFrom};
+use std::io::{self, BufReader, Seek};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use tracing::warn;
 
+use super::IO_BUFFER_BYTES;
 use super::event::{EventPacket, error_with_path, read_event_packet};
 
 pub(crate) fn recover_hot_events(
     file: &mut File,
     path: &Path,
 ) -> Result<Vec<EventPacket>, Box<dyn Error>> {
-    file.seek(SeekFrom::Start(0))?;
+    file.rewind()?;
+    let mut reader = BufReader::with_capacity(IO_BUFFER_BYTES, file);
+    let mut valid_bytes = 0;
     let mut packets = Vec::new();
     loop {
-        let valid_bytes = file.stream_position()?;
-        match read_event_packet(file) {
-            Ok(Some(packet)) => packets.push(packet),
+        match read_event_packet(&mut reader) {
+            Ok(Some(packet)) => {
+                valid_bytes += size_of::<u32>() as u64 + packet.data.len() as u64;
+                packets.push(packet);
+            }
             Ok(None) => return Ok(packets),
             Err(err) => {
                 let recoverable = err.downcast_ref::<io::Error>().is_some_and(|err| {
@@ -41,7 +46,8 @@ pub(crate) fn recover_hot_events(
                     .map_err(|err| {
                         error_with_path("create hot events backup", &backup_path, err)
                     })?;
-                file.seek(SeekFrom::Start(0))?;
+                let file = reader.into_inner();
+                file.rewind()?;
                 let original_bytes = io::copy(file, &mut backup)?;
                 backup.sync_all()?;
                 File::open(path.parent().ok_or("missing hot file directory")?)?.sync_all()?;

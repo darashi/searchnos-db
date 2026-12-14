@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fs::File;
-use std::io;
+use std::io::{self, BufReader};
 use std::path::Path;
 use std::time::Instant;
 
@@ -10,13 +10,14 @@ use tracing::{info, warn};
 
 use crate::nostr::Filter;
 
+use super::IO_BUFFER_BYTES;
 use super::event::{EventPacket, error_with_path, read_event_packet};
 use super::hot::HotEvents;
 use super::partition::partition_event_paths;
 use super::query::{compare_packets, effective_limit, partition_day_overlaps_filter};
 use super::search::{
-    SearchIndex, read_event_packet_at, read_search_bloom_for_events, read_search_index_for_events,
-    remove_file_if_exists, search_index_path,
+    SearchIndex, read_search_bloom_for_events, read_search_index_for_events, remove_file_if_exists,
+    search_index_path,
 };
 use super::text;
 use super::visibility::VisibilityIndex;
@@ -57,12 +58,12 @@ struct Candidate {
 
 enum PartitionCandidateSource<'a> {
     Indexed {
-        file: File,
+        file: BufReader<File>,
         index: &'a SearchIndex,
         position: usize,
     },
     Scan {
-        file: File,
+        file: BufReader<File>,
     },
     Empty,
 }
@@ -491,6 +492,7 @@ impl<'a> PartitionCandidateSource<'a> {
             Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Self::Empty),
             Err(err) => return Err(error_with_path("open events", path, err)),
         };
+        let file = BufReader::with_capacity(IO_BUFFER_BYTES, file);
         Ok(match search_index {
             Some(index) => Self::Indexed {
                 file,
@@ -515,6 +517,7 @@ impl<'a> PartitionCandidateSource<'a> {
                 index,
                 position,
             } => {
+                let next_unread = *position;
                 while *position < index.record_count() {
                     let event_index = *position;
                     *position += 1;
@@ -526,7 +529,7 @@ impl<'a> PartitionCandidateSource<'a> {
                     if !include_non_search && search_groups.is_empty() {
                         continue;
                     }
-                    let packet = read_event_packet_at(file, index.record(event_index))?;
+                    let packet = index.read_packet(file, next_unread, event_index)?;
                     return Ok(Some(Candidate {
                         packet,
                         search_groups,
