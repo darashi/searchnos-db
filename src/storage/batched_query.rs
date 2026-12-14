@@ -166,7 +166,10 @@ impl HotEvents {
                 ..BatchedQueryState::default()
             })
             .collect::<Vec<_>>();
-        let (hot_packets, hot_search_index) = self.hot_snapshot()?;
+        let needs_search = filter_states
+            .iter()
+            .any(|state| state.search_group.is_some() && state.remaining != Some(0));
+        let (hot_packets, hot_search_index) = self.hot_snapshot(needs_search)?;
         let hot_visibility = VisibilityIndex::from_packets(&hot_packets)?;
         let mut hot_by_day = BTreeMap::<u64, Vec<(usize, EventPacket)>>::new();
         for (index, packet) in hot_packets.into_iter().enumerate() {
@@ -191,14 +194,15 @@ impl HotEvents {
                 &query_states,
                 search_matcher.groups.len(),
             );
-            if !include_non_search && !requested_groups.iter().any(|requested| *requested) {
+            let search_day = requested_groups.iter().any(|requested| *requested);
+            if !include_non_search && !search_day {
                 continue;
             }
 
             let mut hot_candidates = if let Some(hot) = hot_by_day.remove(&unix_day) {
                 hot_candidates(
                     hot,
-                    &hot_search_index,
+                    hot_search_index.as_ref().filter(|_| search_day),
                     &requested_groups,
                     include_non_search,
                     &mut search_matcher,
@@ -208,24 +212,19 @@ impl HotEvents {
             };
             hot_candidates.sort_by(|a, b| compare_packets(&a.packet, &b.packet));
 
-            let (indexed, enabled_groups) = if let Some(path) = partition_by_day.get(&unix_day) {
-                let (search_index, enabled_groups) =
-                    if requested_groups.iter().any(|requested| *requested) {
-                        self.read_batched_search_index(
-                            path,
-                            &search_matcher.groups,
-                            &requested_groups,
-                            &mut stats,
-                        )?
-                    } else {
-                        (None, requested_groups.clone())
-                    };
-                (search_index, enabled_groups)
+            let partition = partition_by_day.get(&unix_day);
+            let (indexed, enabled_groups) = if search_day && let Some(path) = partition {
+                self.read_batched_search_index(
+                    path,
+                    &search_matcher.groups,
+                    &requested_groups,
+                    &mut stats,
+                )?
             } else {
                 (None, requested_groups.clone())
             };
             let (events, search_index) = indexed.unzip();
-            let mut partition_source = match partition_by_day.get(&unix_day) {
+            let mut partition_source = match partition {
                 Some(path) => PartitionCandidateSource::open(path, events, search_index.as_ref())?,
                 None => PartitionCandidateSource::Empty,
             };
@@ -457,18 +456,20 @@ fn wanted_without_search(
 
 fn hot_candidates(
     hot: Vec<(usize, EventPacket)>,
-    search_index: &SearchIndex,
+    search_index: Option<&SearchIndex>,
     enabled_groups: &[bool],
     include_non_search: bool,
     matcher: &mut SearchMatcher,
 ) -> Vec<Candidate> {
     hot.into_iter()
         .filter_map(|(event_index, packet)| {
-            let search_groups = matcher.matching_groups(
-                search_index.record_text(event_index),
-                enabled_groups,
-                enabled_groups,
-            );
+            let search_groups = search_index.map_or_else(Vec::new, |index| {
+                matcher.matching_groups(
+                    index.record_text(event_index),
+                    enabled_groups,
+                    enabled_groups,
+                )
+            });
             if include_non_search || !search_groups.is_empty() {
                 Some(Candidate {
                     packet,

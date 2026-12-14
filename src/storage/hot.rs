@@ -371,30 +371,32 @@ impl HotEvents {
             .clone())
     }
 
-    fn read_compacting_packets(&self) -> Result<Vec<EventPacket>, Box<dyn Error>> {
-        let mut packets = Vec::new();
-        for path in self.compacting_paths_snapshot()? {
-            packets.extend(read_event_packets_from_path(&path)?);
-        }
-        Ok(packets)
-    }
-
-    pub(crate) fn hot_snapshot(&self) -> Result<(Vec<EventPacket>, SearchIndex), Box<dyn Error>> {
+    pub(crate) fn hot_snapshot(
+        &self,
+        needs_search: bool,
+    ) -> Result<(Vec<EventPacket>, Option<SearchIndex>), Box<dyn Error>> {
         let mut state = self
             .state
             .lock()
             .map_err(|err| io::Error::other(err.to_string()))?;
-        let hot_packets = read_event_packets(&mut state.file)
+        let mut packets = read_event_packets(&mut state.file)
             .map_err(|err| error_with_path("read events", &self.path, err))?;
-        let mut compacting_packets = self.read_compacting_packets()?;
-        if compacting_packets.is_empty() {
-            Ok((hot_packets, state.hot_search_index.clone()))
-        } else {
-            let mut packets = hot_packets;
-            packets.append(&mut compacting_packets);
-            let search_index = build_search_index(&packets, self.searchable_kinds.as_deref())?;
-            Ok((packets, search_index))
+        let compacting_paths = self.compacting_paths_snapshot()?;
+        if compacting_paths.is_empty() {
+            let index =
+                (needs_search && !packets.is_empty()).then(|| state.hot_search_index.clone());
+            return Ok((packets, index));
         }
+
+        // Rotation needs the state lock, but the rotated files are immutable.
+        drop(state);
+        for path in compacting_paths {
+            packets.extend(read_event_packets_from_path(&path)?);
+        }
+        let index = (needs_search && !packets.is_empty())
+            .then(|| build_search_index(&packets, self.searchable_kinds.as_deref()))
+            .transpose()?;
+        Ok((packets, index))
     }
 }
 

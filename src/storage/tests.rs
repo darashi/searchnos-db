@@ -430,6 +430,34 @@ fn compact_can_be_requested_before_hot_reaches_size_limit() {
 }
 
 #[test]
+fn hot_snapshots_skip_unrequested_indexes_even_with_a_rotated_file() {
+    let dir = test_dir("hot-snapshot");
+    let storage = Storage::open_at(&dir, u64::MAX).unwrap();
+    let rotated = note_with("00", "aa", 10, 1, "[]", "rotated event");
+    let recent = note_with("11", "aa", 20, 1, "[]", "recent event");
+    storage.append_packet(&rotated).unwrap();
+    assert!(storage.hot_events.hot_snapshot(false).unwrap().1.is_none());
+
+    // Block the partition write so the rotated file stays registered for queries.
+    let partition = partition_path(&dir.join("partitions"), 0);
+    fs::create_dir(partition::tmp_partition_path(&partition)).unwrap();
+    assert!(storage.compact().is_err());
+    storage.append_packet(&recent).unwrap();
+
+    let (packets, index) = storage.hot_events.hot_snapshot(false).unwrap();
+    assert!(index.is_none());
+    assert_eq!(packets.len(), 2);
+    let filters = [Filter::new().limit(1), Filter::new().search("rotated")];
+    assert_eq!(
+        storage.query(&filters).unwrap(),
+        vec![recent.clone(), rotated.clone()]
+    );
+    assert_visible(&storage, Filter::new(), "event", &[recent, rotated]);
+    drop(storage);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn partition_event_paths_orders_newest_first() {
     let dir = test_dir("partition-order");
     let partitions_dir = dir.join("partitions");
