@@ -1,9 +1,11 @@
-use super::{EventId, FilterError, Kind, PublicKey, Timestamp};
+use nostrwire::SortedSet;
+
+use super::{FilterError, Kind, Timestamp};
 
 #[derive(Debug, Clone, Default)]
 pub struct Filter {
-    pub ids: Option<Vec<EventId>>,
-    pub authors: Option<Vec<PublicKey>>,
+    pub ids: Option<SortedSet<[u8; 32]>>,
+    pub authors: Option<SortedSet<[u8; 32]>>,
     pub kinds: Option<Vec<Kind>>,
     pub since: Option<Timestamp>,
     pub until: Option<Timestamp>,
@@ -20,17 +22,13 @@ impl Filter {
 
 #[cfg(test)]
 impl Filter {
-    pub fn id(mut self, id: EventId) -> Self {
-        self.ids.get_or_insert_with(Vec::new).push(id);
+    pub fn ids(mut self, ids: impl Into<SortedSet<[u8; 32]>>) -> Self {
+        self.ids = Some(ids.into());
         self
     }
 
-    pub fn event(self, id: EventId) -> Self {
-        self.tag('e', id.to_hex())
-    }
-
-    pub fn author(mut self, author: PublicKey) -> Self {
-        self.authors.get_or_insert_with(Vec::new).push(author);
+    pub fn authors(mut self, authors: impl Into<SortedSet<[u8; 32]>>) -> Self {
+        self.authors = Some(authors.into());
         self
     }
 
@@ -125,12 +123,8 @@ impl Filter {
 impl From<nostrwire::Filter> for Filter {
     fn from(filter: nostrwire::Filter) -> Self {
         Self {
-            ids: filter
-                .ids
-                .map(|ids| ids.into_iter().map(EventId::from).collect()),
-            authors: filter
-                .authors
-                .map(|authors| authors.into_iter().map(PublicKey::from_bytes).collect()),
+            ids: filter.ids,
+            authors: filter.authors,
             kinds: filter
                 .kinds
                 .map(|kinds| kinds.into_iter().map(Kind::from_u16).collect()),
@@ -161,14 +155,8 @@ impl From<nostrwire::Filter> for Filter {
 impl From<&Filter> for nostrwire::Filter {
     fn from(filter: &Filter) -> Self {
         Self {
-            ids: filter
-                .ids
-                .as_ref()
-                .map(|ids| ids.iter().map(|id| *id.as_bytes()).collect()),
-            authors: filter
-                .authors
-                .as_ref()
-                .map(|authors| authors.iter().map(|author| *author.as_bytes()).collect()),
+            ids: filter.ids.clone(),
+            authors: filter.authors.clone(),
             kinds: filter
                 .kinds
                 .as_ref()

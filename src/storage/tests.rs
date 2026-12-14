@@ -8,7 +8,7 @@ use super::{
     sidecar_queue::SidecarUpdateQueue,
     visibility::visibility_store_path,
 };
-use crate::nostr::{EventId, Filter, Kind, PublicKey, Timestamp};
+use crate::nostr::{Filter, Kind, Timestamp};
 use ndb::NdbNoteBuf;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Seek, SeekFrom, Write};
@@ -375,7 +375,7 @@ fn ids_query_stops_once_every_id_is_found() {
     storage.compact().unwrap();
     fs::write(partition_path(&dir.join("partitions"), 0), b"corrupt").unwrap();
 
-    let filters = [Filter::new().id(EventId::from([0; 32]))];
+    let filters = [Filter::new().ids([[0; 32], [0; 32]])];
     assert_eq!(storage.query(&filters).unwrap(), vec![event.clone()]);
     let mut batched = Vec::new();
     storage
@@ -389,6 +389,32 @@ fn ids_query_stops_once_every_id_is_found() {
         )
         .unwrap();
     assert_eq!(batched, vec![event]);
+}
+
+#[test]
+fn query_intersects_unsorted_id_and_author_lists_with_duplicates() {
+    let dir = test_dir("ids-and-authors");
+    let storage = Storage::open_at(&dir, u64::MAX).unwrap();
+    let older = note_with("00", "ff", 10, 1, "[]", "");
+    let newer = note_with("ff", "00", 20, 1, "[]", "");
+    storage.append_packet(&older).unwrap();
+    storage.compact().unwrap();
+    storage.append_packet(&newer).unwrap();
+    storage
+        .append_packet(&note_with("11", "ff", 30, 1, "[]", ""))
+        .unwrap();
+    storage
+        .append_packet(&note_with("22", "11", 40, 1, "[]", ""))
+        .unwrap();
+
+    let query = serde_json::json!({
+        "ids": (["ff", "00", "22", "00"].map(|byte| byte.repeat(32))),
+        "authors": (["ff", "00", "ff"].map(|byte| byte.repeat(32))),
+    });
+    let filters = Filter::from_json(&query.to_string()).unwrap();
+    assert_eq!(storage.query(&filters).unwrap(), vec![newer, older]);
+    drop(storage);
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -494,11 +520,11 @@ fn query_matches_nip01_filter_fields() {
     storage.append_packet(&other).unwrap();
 
     let filter = Filter::new()
-        .author(PublicKey::from_bytes([0xbb; 32]))
+        .authors([[0xbb; 32]])
         .kind(Kind::from(1u16))
         .since(Timestamp::from_secs(20))
         .until(Timestamp::from_secs(20))
-        .event(EventId::from([0xcc; 32]))
+        .tag('e', "cc".repeat(32))
         .search("NOSTR");
 
     assert_eq!(storage.query(&[filter]).unwrap(), vec![matching]);
@@ -563,9 +589,9 @@ fn query_matches_any_filter_and_deduplicates_results() {
     storage.append_packet(&second).unwrap();
 
     let filters = [
-        Filter::new().author(PublicKey::from_bytes([0xaa; 32])),
+        Filter::new().authors([[0xaa; 32]]),
         Filter::new().kind(Kind::from(2u16)),
-        Filter::new().id(EventId::from([0x11; 32])),
+        Filter::new().ids([[0x11; 32]]),
     ];
 
     assert_eq!(storage.query(&filters).unwrap(), vec![second, first]);
@@ -586,9 +612,7 @@ fn query_applies_limit_per_filter_before_or_deduplication() {
     storage.append_packet(&overlap).unwrap();
 
     let filters = [
-        Filter::new()
-            .author(PublicKey::from_bytes([0xaa; 32]))
-            .limit(1),
+        Filter::new().authors([[0xaa; 32]]).limit(1),
         Filter::new().kind(Kind::from(2u16)).limit(2),
     ];
 

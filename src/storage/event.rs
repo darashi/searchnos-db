@@ -38,11 +38,20 @@ impl EventPacket {
         &self,
         filter: &Filter,
     ) -> Result<bool, Box<dyn Error>> {
-        let note = NdbNote::from_bytes(&self.data)?;
+        if filter
+            .ids
+            .as_ref()
+            .is_some_and(|ids| !ids.contains(&self.id))
+            || filter
+                .authors
+                .as_ref()
+                .is_some_and(|authors| !authors.contains(&self.pubkey))
+        {
+            return Ok(false);
+        }
 
-        Ok(matches_ids(filter, &note)
-            && matches_authors(filter, &note)
-            && matches_kinds(filter, &note)
+        let note = NdbNote::from_bytes(&self.data)?;
+        Ok(matches_kinds(filter, &note)
             && matches_since(filter, &note)
             && matches_until(filter, &note)
             && matches_tags(filter, &note)?)
@@ -56,21 +65,6 @@ impl EventPacket {
         Ok(self.matches_filter_without_search(filter)?
             && matches_search(filter, &self.data, searchable_kinds)?)
     }
-}
-
-fn matches_ids(filter: &Filter, note: &NdbNote<'_>) -> bool {
-    filter
-        .ids
-        .as_ref()
-        .is_none_or(|ids| ids.iter().any(|id| id.as_bytes() == note.id()))
-}
-
-fn matches_authors(filter: &Filter, note: &NdbNote<'_>) -> bool {
-    filter.authors.as_ref().is_none_or(|authors| {
-        authors
-            .iter()
-            .any(|author| author.as_bytes() == note.pubkey())
-    })
 }
 
 fn matches_kinds(filter: &Filter, note: &NdbNote<'_>) -> bool {

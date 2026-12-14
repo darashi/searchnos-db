@@ -542,8 +542,7 @@ mod tests {
     use super::{
         DatabaseStats, InsertOptions, SearchnosDB, SearchnosDBError, StreamItem, Subscription,
     };
-    use crate::nostr::{EventError, FilterError};
-    use crate::nostr::{Filter, PublicKey};
+    use crate::nostr::{EventError, Filter, FilterError};
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::Arc;
@@ -637,9 +636,10 @@ mod tests {
     const SUPPRESSED: &str = r#"{"id":"000154d4f84918de74a2e0478420e731115bc69585c84271eed3db099a2fb88f","pubkey":"98a1f54986414d5f4a38555e2bff1f49af2154fb7440669c613947bff6448c47","created_at":60,"kind":1,"tags":[],"content":"suppressed","sig":"2aa4cd9e3010c0a7e9f2623cc182ed65753fafc70319b1edd89c986ba2694b89ad7eeef916d3ad8b15d270a324ae94327aa66562ca129d9d998216873e61fa59"}"#;
     const OTHER: &str = r#"{"id":"6fb79d19f7fb98784e4e818aa0cb5bed539ebc4d4d92b52f87968dde33dbed5c","pubkey":"ba5153a2267f15c132ec1aa760979d54b54956986026bb6bf9591c83e38aa214","created_at":70,"kind":1,"tags":[],"content":"other","sig":"204332c026bfbbdc5e2787a2475e8f20d655f84f45541ae34c028fc373c45914419e6d2d88d560298add65484a6b58cb986d738ae4eea49f443cdf640e24b5c6"}"#;
 
-    fn author(event: &str) -> PublicKey {
-        let event = nostrwire::Event::from_json(event).expect("fixture parses");
-        PublicKey::from_bytes(event.pubkey)
+    fn author(event: &str) -> [u8; 32] {
+        nostrwire::Event::from_json(event)
+            .expect("fixture parses")
+            .pubkey
     }
 
     fn assert_next_event(subscription: &mut Subscription, expected: &str) {
@@ -719,7 +719,7 @@ mod tests {
     #[test]
     fn live_events_are_sent_in_canonical_form() {
         let (_dir, db) = open_test_db();
-        let filters = vec![Filter::new().author(author(RUST))];
+        let filters = vec![Filter::new().authors([author(RUST)])];
         let mut subscription = subscribe(&db, &filters);
         wait_for_eose(&mut subscription);
 
@@ -879,7 +879,7 @@ mod tests {
     #[test]
     fn insert_event_json_can_store_without_live_notification() {
         let (_dir, db) = open_test_db();
-        let filters = vec![Filter::new().author(author(BACKFILLED))];
+        let filters = vec![Filter::new().authors([author(BACKFILLED)])];
         let mut subscription = subscribe(&db, &filters);
         wait_for_eose(&mut subscription);
 
@@ -902,7 +902,7 @@ mod tests {
     #[test]
     fn suppressed_insert_does_not_unregister_non_matching_subscriptions() {
         let (_dir, db) = open_test_db();
-        let other_filters = vec![Filter::new().author(author(OTHER))];
+        let other_filters = vec![Filter::new().authors([author(OTHER)])];
         let mut other_subscription = subscribe(&db, &other_filters);
         wait_for_eose(&mut other_subscription);
 

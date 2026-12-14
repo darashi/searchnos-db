@@ -3,15 +3,11 @@
 //! queries with.
 
 mod error;
-mod event_id;
 mod filter;
-mod keys;
 mod kind;
 mod timestamp;
 
 pub use error::{EventError, FilterError};
-pub use event_id::EventId;
 pub use filter::Filter;
-pub use keys::PublicKey;
 pub use kind::Kind;
 pub use timestamp::Timestamp;
