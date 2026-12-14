@@ -92,7 +92,7 @@ impl Filter {
             nostrwire::Filters::from_json(text)?.into_iter().collect()
         };
         if let Some((field, _)) = filters.iter().find_map(|filter| filter.extra.first()) {
-            return Err(FilterError::UnknownField(field.clone()));
+            return Err(FilterError::UnknownField(field.as_str().to_owned()));
         }
         Ok(filters.into_iter().map(Self::from).collect())
     }
