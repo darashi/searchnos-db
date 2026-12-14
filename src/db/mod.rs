@@ -1,7 +1,7 @@
 use crate::ndb_ext::{from_ndb_note, to_ndb_note_buf, verify_note};
 use crate::nostr::{EventError, Filter, FilterError};
 pub use crate::storage::{CompactStats, ReindexProgress, ReindexProgressPhase, ReindexStats};
-use crate::storage::{DEFAULT_HOT_MAX_BYTES, Storage};
+use crate::storage::{DEFAULT_HOT_MAX_BYTES, LiveEvent, Storage};
 use std::error::Error;
 use std::io::{ErrorKind, Read, Write};
 use std::num::NonZeroUsize;
@@ -220,17 +220,26 @@ impl SearchnosDB {
         options: InsertOptions,
     ) -> Result<(), SearchnosDBError> {
         let note = to_ndb_note_buf(event_json).map_err(Self::note_json_error_to_db_error)?;
-        let note_ref = note.as_ndb_note();
-        verify_note(&note_ref).map_err(Self::verify_error)?;
-        let event_json = note_ref
-            .to_json_string()
+        self.insert_note(note.as_ndb_note(), options)
+    }
+
+    fn insert_note(
+        &self,
+        note: ndb::NdbNote<'_>,
+        options: InsertOptions,
+    ) -> Result<(), SearchnosDBError> {
+        verify_note(&note).map_err(Self::verify_error)?;
+        let event_json = options
+            .notify_subscribers
+            .then(|| note.to_json_string())
+            .transpose()
             .map_err(SearchnosDBError::DecodeEvent)?;
-        let bytes = note.into_bytes();
-        self.storage
-            .append_packet(&bytes)
+        let event = self
+            .storage
+            .append_note(note)
             .map_err(Self::storage_error)?;
-        if options.notify_subscribers {
-            self.broadcast_packet(&bytes, &event_json);
+        if let Some(json) = event_json {
+            self.broadcast_event(&event, &json);
         }
         Ok(())
     }
@@ -409,24 +418,11 @@ impl SearchnosDB {
 
     fn insert_loaded_dump_record(&self, payload: &[u8]) -> Result<(), SearchnosDBError> {
         let note = ndb::NdbNote::from_bytes(payload).map_err(SearchnosDBError::DecodeEvent)?;
-        verify_note(&note).map_err(Self::verify_error)?;
-        let event_json = note
-            .to_json_string()
-            .map_err(SearchnosDBError::DecodeEvent)?;
-        self.storage
-            .append_packet(payload)
-            .map_err(Self::storage_error)?;
-        self.broadcast_packet(payload, &event_json);
-        Ok(())
+        self.insert_note(note, InsertOptions::default())
     }
 
-    fn broadcast_packet(&self, packet: &[u8], event_json: &str) {
-        let targets = self.subscriptions.collect_matching_senders(|filter| {
-            self.storage
-                .packet_matches_filter(packet, filter)
-                .unwrap_or(false)
-        });
-        for (id, sender) in targets {
+    fn broadcast_event(&self, event: &LiveEvent<'_>, event_json: &str) {
+        for (id, sender) in self.subscriptions.collect_matching_senders(event) {
             if sender
                 .try_send(subscription::StreamItem::Event(event_json.to_owned()))
                 .is_err()
@@ -442,12 +438,12 @@ impl SearchnosDB {
     ) -> Result<Vec<Filter>, SearchnosDBError> {
         let filters = Self::parse_filters_json(filters_json)?;
         if filters.is_empty() {
-            return Ok(vec![self.normalize_filter(&Filter::new())]);
+            return Ok(vec![self.normalize_filter(Filter::new())]);
         }
         // Drop filters that cannot match, so no query scans storage for them.
         Ok(filters
-            .iter()
-            .filter(|filter| filter.can_match())
+            .into_iter()
+            .filter(Filter::can_match)
             .map(|filter| self.normalize_filter(filter))
             .collect())
     }
@@ -460,10 +456,9 @@ impl SearchnosDB {
         limit
     }
 
-    fn normalize_filter(&self, filter: &Filter) -> Filter {
-        let mut normalized = filter.clone();
-        normalized.limit = self.effective_limit(filter.limit);
-        normalized
+    fn normalize_filter(&self, mut filter: Filter) -> Filter {
+        filter.limit = self.effective_limit(filter.limit);
+        filter
     }
 
     fn parse_filters_json(filters_json: &str) -> Result<Vec<Filter>, SearchnosDBError> {
@@ -540,7 +535,8 @@ impl Error for StopStreaming {}
 #[cfg(test)]
 mod tests {
     use super::{
-        DatabaseStats, InsertOptions, SearchnosDB, SearchnosDBError, StreamItem, Subscription,
+        DatabaseStats, InsertOptions, SearchnosDB, SearchnosDBError, SearchnosDBOptions,
+        StreamItem, Subscription,
     };
     use crate::nostr::{EventError, Filter, FilterError};
     use std::fs;
@@ -689,6 +685,57 @@ mod tests {
             .expect("live insert failed");
         assert_next_event(&mut rust_subscription, NEW_RUST);
         assert_no_live_item(&mut nostr_subscription);
+    }
+
+    #[test]
+    fn normalized_search_terms_match_snapshots_live_inserts_and_dump_loads() {
+        let (_dir, db) = open_test_db();
+        for event in [RUST, RUST_NOSTR] {
+            db.insert_event_json(event, InsertOptions::default())
+                .unwrap();
+        }
+        let mut dump = Vec::new();
+        db.dump_events(&mut dump).unwrap();
+        let mut subscription = db.subscribe(
+            r#"[{"search":"ＮＯＳＴＲ　rust RUST","limit":1},{"search":"rust nostr","limit":0}]"#,
+        ).unwrap();
+        assert_eq!(snapshot_events(&mut subscription), vec![RUST_NOSTR]);
+
+        // Live delivery ignores snapshot limits and delivers once per subscription.
+        for event in [RUST, RUST_NOSTR] {
+            db.insert_event_json(event, InsertOptions::default())
+                .unwrap();
+        }
+        assert_next_event(&mut subscription, RUST_NOSTR);
+        assert_eq!(subscription.try_next(), None);
+
+        assert_eq!(db.load_events(dump.as_slice()).unwrap(), 2);
+        assert_next_event(&mut subscription, RUST_NOSTR);
+        assert_eq!(subscription.try_next(), None);
+    }
+
+    #[test]
+    fn live_search_respects_searchable_kinds_and_empty_terms() {
+        let dir = TestDir::new();
+        let db = SearchnosDB::open_with_options(
+            dir.path(),
+            SearchnosDBOptions {
+                searchable_kinds: Some(vec![]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut search = db.subscribe(r#"{"search":"rust"}"#).unwrap();
+        let mut blank = db
+            .subscribe(r#"{"search":" 　","kinds":[1],"limit":0}"#)
+            .unwrap();
+        wait_for_eose(&mut search);
+        wait_for_eose(&mut blank);
+
+        db.insert_event_json(RUST, InsertOptions::default())
+            .unwrap();
+        assert_next_event(&mut blank, RUST);
+        assert_eq!(search.try_next(), None);
     }
 
     #[test]

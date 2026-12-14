@@ -19,7 +19,6 @@ use super::search::{
     SearchIndex, read_search_bloom_for_events, read_search_index_for_events, remove_file_if_exists,
     search_index_path,
 };
-use super::text;
 use super::visibility::VisibilityIndex;
 
 struct BatchedFilterState<'a> {
@@ -366,26 +365,21 @@ impl HotEvents {
 fn build_filter_states<'a>(
     queries: &[&'a [Filter]],
 ) -> Result<(Vec<BatchedFilterState<'a>>, SearchMatcher), Box<dyn Error>> {
-    let mut group_indexes = BTreeMap::<Vec<String>, usize>::new();
+    let mut group_indexes = BTreeMap::<&[String], usize>::new();
     let mut group_terms = Vec::new();
     let mut states = Vec::new();
 
     for (query_index, filters) in queries.iter().copied().enumerate() {
         for filter in filters {
-            let mut terms = filter
-                .search
-                .as_deref()
-                .map_or_else(Vec::new, text::search_terms);
-            terms.sort();
-            terms.dedup();
+            let terms = filter.search_terms.as_slice();
             let search_group = if terms.is_empty() {
                 None
-            } else if let Some(index) = group_indexes.get(&terms) {
+            } else if let Some(index) = group_indexes.get(terms) {
                 Some(*index)
             } else {
                 let index = group_terms.len();
-                group_indexes.insert(terms.clone(), index);
-                group_terms.push(terms);
+                group_indexes.insert(terms, index);
+                group_terms.push(terms.to_vec());
                 Some(index)
             };
             states.push(BatchedFilterState {

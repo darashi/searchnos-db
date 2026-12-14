@@ -18,6 +18,7 @@ mod sidecar_queue;
 mod text;
 mod visibility;
 use event::EventPacket;
+pub(crate) use event::LiveEvent;
 use hot::{HotEvents, HotState};
 
 const SECONDS_PER_DAY: u64 = 24 * 60 * 60;
@@ -35,8 +36,16 @@ pub struct Storage {
 }
 
 impl Storage {
-    pub fn append_packet(&self, data: &[u8]) -> Result<(), Box<dyn Error>> {
-        self.hot_events.append_packet(data)
+    pub(crate) fn append_note<'a>(
+        &self,
+        note: ndb::NdbNote<'a>,
+    ) -> Result<LiveEvent<'a>, Box<dyn Error>> {
+        self.hot_events.append_note(note)
+    }
+
+    #[cfg(test)]
+    fn append_packet<'a>(&self, data: &'a [u8]) -> Result<LiveEvent<'a>, Box<dyn Error>> {
+        self.append_note(ndb::NdbNote::from_bytes(data)?)
     }
 
     pub fn compact(&self) -> Result<CompactStats, Box<dyn Error>> {
@@ -78,14 +87,6 @@ impl Storage {
             .query_streaming_batch(queries, is_query_active, |packet, query_indexes| {
                 emit(packet.data, query_indexes)
             })
-    }
-
-    pub fn packet_matches_filter(
-        &self,
-        data: &[u8],
-        filter: &Filter,
-    ) -> Result<bool, Box<dyn Error>> {
-        self.hot_events.packet_matches_filter(data, filter)
     }
 
     #[cfg(test)]

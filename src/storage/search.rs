@@ -241,17 +241,16 @@ pub(crate) fn empty_search_index(searchable_kinds: Option<&[u32]>) -> SearchInde
 pub(crate) fn append_to_search_index(
     index: &mut SearchIndex,
     data: &[u8],
-    searchable_kinds: Option<&[u32]>,
+    text: &str,
 ) -> Result<(), Box<dyn Error>> {
-    let text = text::normalized_search_text(data, searchable_kinds)?;
     index.records.push(SearchIndexRecord {
         packet_offset: index.fingerprint.bytes,
         packet_len: data.len().try_into()?,
     });
     if let SearchBloom::Owned(bits) = &mut index.bloom {
-        insert_search_bloom_text_grams(bits, &text);
+        insert_search_bloom_text_grams(bits, text.as_bytes());
     }
-    index.text.extend_from_slice(&text);
+    index.text.extend_from_slice(text.as_bytes());
     index.offsets.push(index.text.len() as u64);
     index.fingerprint.count += 1;
     index.fingerprint.bytes += size_of::<u32>() as u64 + data.len() as u64;
@@ -278,10 +277,7 @@ pub(crate) fn build_search_index(
             packet_len: packet.data.len().try_into()?,
         });
         packet_offset += size_of::<u32>() as u64 + packet.data.len() as u64;
-        text.extend_from_slice(&text::normalized_search_text(
-            &packet.data,
-            searchable_kinds,
-        )?);
+        text.extend_from_slice(packet.search_text(searchable_kinds)?.as_bytes());
         offsets.push(text.len() as u64);
     }
     Ok(SearchIndex {

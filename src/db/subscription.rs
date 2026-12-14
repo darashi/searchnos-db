@@ -8,6 +8,7 @@ use futures_core::Stream;
 use tokio::sync::mpsc::{self, Receiver, Sender};
 
 use crate::nostr::Filter;
+use crate::storage::LiveEvent;
 
 pub(crate) const DEFAULT_SUBSCRIPTION_CAPACITY: usize = 32_768;
 
@@ -76,12 +77,17 @@ impl SubscriptionManager {
 
     pub(crate) fn collect_matching_senders(
         &self,
-        mut matches_filter: impl FnMut(&Filter) -> bool,
+        event: &LiveEvent<'_>,
     ) -> Vec<(usize, Sender<StreamItem>)> {
         let guard = self.inner.entries.lock().expect("subscriptions poisoned");
         guard
             .iter()
-            .filter(|entry| entry.filters.iter().any(&mut matches_filter))
+            .filter(|entry| {
+                entry
+                    .filters
+                    .iter()
+                    .any(|filter| event.matches_filter(filter).unwrap_or(false))
+            })
             .map(|entry| (entry.id, entry.sender.clone()))
             .collect()
     }

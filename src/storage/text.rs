@@ -2,7 +2,8 @@ use std::error::Error;
 
 use ndb::{NdbNote, TagElement};
 use serde_json::Value;
-use unicode_normalization::UnicodeNormalization;
+
+use crate::search_text;
 
 use super::{FIELD_SEPARATOR, FNV_OFFSET_BASIS, FNV_PRIME};
 
@@ -34,28 +35,13 @@ pub(crate) fn text_rules_hash(searchable_kinds: Option<&[u32]>) -> u64 {
 }
 
 pub(crate) fn normalized_search_text(
-    data: &[u8],
+    note: &NdbNote<'_>,
     searchable_kinds: Option<&[u32]>,
-) -> Result<Vec<u8>, Box<dyn Error>> {
-    let note = NdbNote::from_bytes(data)?;
-    Ok(normalize_search_text(&searchable_content(&note, searchable_kinds)?).into_bytes())
-}
-
-pub(crate) fn search_terms(query: &str) -> Vec<String> {
-    normalize_search_text(query)
-        .split(' ')
-        .filter(|term| !term.is_empty())
-        .map(str::to_owned)
-        .collect()
-}
-
-pub(crate) fn normalize_search_text(text: &str) -> String {
-    text.nfkc()
-        .flat_map(char::to_lowercase)
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+) -> Result<String, Box<dyn Error>> {
+    Ok(search_text::normalize(&searchable_content(
+        note,
+        searchable_kinds,
+    )?))
 }
 
 pub(crate) fn tag_element_to_string(element: TagElement<'_>) -> Result<String, Box<dyn Error>> {
@@ -227,20 +213,5 @@ fn update_hash(hash: &mut u64, bytes: &[u8]) {
     for byte in bytes {
         *hash ^= u64::from(*byte);
         *hash = hash.wrapping_mul(FNV_PRIME);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn normalize_search_text_applies_nfkc_lowercase_and_collapses_spaces() {
-        assert_eq!(normalize_search_text("ＷＯＷ！"), "wow!");
-        assert_eq!(normalize_search_text("ｶﾀｶﾅ"), "カタカナ");
-        assert_eq!(
-            normalize_search_text("  Hello\u{3000}\n World  "),
-            "hello world"
-        );
     }
 }

@@ -1,5 +1,7 @@
 use nostrwire::SortedSet;
 
+use crate::search_text;
+
 use super::{FilterError, Kind, Timestamp};
 
 #[derive(Debug, Clone, Default)]
@@ -10,7 +12,7 @@ pub struct Filter {
     pub since: Option<Timestamp>,
     pub until: Option<Timestamp>,
     pub limit: Option<usize>,
-    pub search: Option<String>,
+    pub search_terms: Vec<String>,
     pub generic_tags: Vec<(char, Vec<String>)>,
 }
 
@@ -52,8 +54,8 @@ impl Filter {
         self
     }
 
-    pub fn search(mut self, query: impl Into<String>) -> Self {
-        self.search = Some(query.into());
+    pub fn search(mut self, query: &str) -> Self {
+        self.search_terms = search_text::terms(query);
         self
     }
 
@@ -138,7 +140,10 @@ impl From<nostrwire::Filter> for Filter {
             limit: filter
                 .limit
                 .map(|limit| usize::try_from(limit).unwrap_or(usize::MAX)),
-            search: filter.search,
+            search_terms: filter
+                .search
+                .as_deref()
+                .map_or_else(Vec::new, search_text::terms),
             generic_tags: filter
                 .tags
                 .into_iter()
@@ -173,7 +178,7 @@ impl From<&Filter> for nostrwire::Filter {
             since: filter.since.map(|since| since.as_u64() as i64),
             until: filter.until.map(|until| until.as_u64() as i64),
             limit: filter.limit.map(|limit| limit as u64),
-            search: filter.search.clone(),
+            search: (!filter.search_terms.is_empty()).then(|| filter.search_terms.join(" ")),
             ..Self::default()
         }
     }
@@ -193,9 +198,9 @@ mod tests {
         );
         assert_eq!(filters[1].limit, Some(2));
 
-        let filters = Filter::from_json(r#"{"search":"nostr"}"#).unwrap();
+        let filters = Filter::from_json(r#"{"search":"ＲＵＳＴ  nostr rust"}"#).unwrap();
         assert_eq!(filters.len(), 1);
-        assert_eq!(filters[0].search.as_deref(), Some("nostr"));
+        assert_eq!(filters[0].search_terms, ["nostr", "rust"]);
     }
 
     #[test]

@@ -9,6 +9,28 @@ use crate::nostr::Filter;
 
 use super::{IO_BUFFER_BYTES, SECONDS_PER_DAY, text};
 
+/// The validated note and the exact text added to the hot search index.
+pub(crate) struct LiveEvent<'a> {
+    pub(super) note: NdbNote<'a>,
+    pub(super) search_text: String,
+}
+
+impl LiveEvent<'_> {
+    pub(crate) fn matches_filter(&self, filter: &Filter) -> Result<bool, Box<dyn Error>> {
+        Ok(matches_fields(
+            filter,
+            self.note.id(),
+            self.note.pubkey(),
+            self.note.kind(),
+            self.note.created_at(),
+        ) && matches_tags(filter, &self.note)?
+            && filter
+                .search_terms
+                .iter()
+                .all(|term| self.search_text.contains(term)))
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct EventPacket {
     pub(crate) created_at: u64,
@@ -38,52 +60,45 @@ impl EventPacket {
         &self,
         filter: &Filter,
     ) -> Result<bool, Box<dyn Error>> {
-        if filter
-            .ids
-            .as_ref()
-            .is_some_and(|ids| !ids.contains(&self.id))
-            || filter
-                .authors
-                .as_ref()
-                .is_some_and(|authors| !authors.contains(&self.pubkey))
-        {
+        if !matches_fields(filter, &self.id, &self.pubkey, self.kind, self.created_at) {
             return Ok(false);
         }
-
-        let note = NdbNote::from_bytes(&self.data)?;
-        Ok(matches_kinds(filter, &note)
-            && matches_since(filter, &note)
-            && matches_until(filter, &note)
-            && matches_tags(filter, &note)?)
+        if filter.generic_tags.is_empty() {
+            return Ok(true);
+        }
+        matches_tags(filter, &NdbNote::from_bytes(&self.data)?)
     }
 
-    pub(crate) fn matches_filter(
+    pub(crate) fn search_text(
         &self,
-        filter: &Filter,
         searchable_kinds: Option<&[u32]>,
-    ) -> Result<bool, Box<dyn Error>> {
-        Ok(self.matches_filter_without_search(filter)?
-            && matches_search(filter, &self.data, searchable_kinds)?)
+    ) -> Result<String, Box<dyn Error>> {
+        text::normalized_search_text(&NdbNote::from_bytes(&self.data)?, searchable_kinds)
     }
 }
 
-fn matches_kinds(filter: &Filter, note: &NdbNote<'_>) -> bool {
-    filter
-        .kinds
-        .as_ref()
-        .is_none_or(|kinds| kinds.iter().any(|kind| kind.as_u32() == note.kind()))
-}
-
-fn matches_since(filter: &Filter, note: &NdbNote<'_>) -> bool {
-    filter
-        .since
-        .is_none_or(|since| note.created_at() >= since.as_u64())
-}
-
-fn matches_until(filter: &Filter, note: &NdbNote<'_>) -> bool {
-    filter
-        .until
-        .is_none_or(|until| note.created_at() <= until.as_u64())
+fn matches_fields(
+    filter: &Filter,
+    id: &[u8; 32],
+    pubkey: &[u8; 32],
+    kind: u32,
+    created_at: u64,
+) -> bool {
+    filter.ids.as_ref().is_none_or(|ids| ids.contains(id))
+        && filter
+            .authors
+            .as_ref()
+            .is_none_or(|authors| authors.contains(pubkey))
+        && filter
+            .kinds
+            .as_ref()
+            .is_none_or(|kinds| kinds.iter().any(|k| k.as_u32() == kind))
+        && filter
+            .since
+            .is_none_or(|since| created_at >= since.as_u64())
+        && filter
+            .until
+            .is_none_or(|until| created_at <= until.as_u64())
 }
 
 fn matches_tags(filter: &Filter, note: &NdbNote<'_>) -> Result<bool, Box<dyn Error>> {
@@ -118,26 +133,6 @@ fn matches_tags(filter: &Filter, note: &NdbNote<'_>) -> Result<bool, Box<dyn Err
     }
 
     Ok(true)
-}
-
-fn matches_search(
-    filter: &Filter,
-    data: &[u8],
-    searchable_kinds: Option<&[u32]>,
-) -> Result<bool, Box<dyn Error>> {
-    let Some(search) = filter.search.as_ref() else {
-        return Ok(true);
-    };
-    let terms = text::search_terms(search);
-    if terms.is_empty() {
-        return Ok(true);
-    }
-
-    let text = text::normalized_search_text(data, searchable_kinds)?;
-    Ok(terms.iter().all(|term| {
-        text.windows(term.len())
-            .any(|window| window == term.as_bytes())
-    }))
 }
 
 pub(crate) fn read_event_packets_from_path(

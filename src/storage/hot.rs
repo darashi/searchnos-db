@@ -9,15 +9,13 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use tracing::{info, warn};
 
-use crate::nostr::Filter;
-
 use super::CompactStats;
 use super::compaction::{
     CompactionContext, compact_hot_file, rotate_hot_for_compaction, run_compaction_queue,
     run_one_compaction, run_pending_compaction_queue,
 };
 use super::event::{
-    EventPacket, error_with_path, read_event_packets, read_event_packets_from_path,
+    EventPacket, LiveEvent, error_with_path, read_event_packets, read_event_packets_from_path,
 };
 use super::partition::orphaned_compacting_hot_paths;
 use super::recovery::recover_hot_events;
@@ -84,14 +82,6 @@ impl HotState {
 }
 
 impl HotEvents {
-    #[cfg(test)]
-    pub(crate) fn open_at(
-        storage_dir: impl Into<PathBuf>,
-        max_bytes: u64,
-    ) -> Result<Self, Box<dyn Error>> {
-        Self::open_at_with_searchable_kinds(storage_dir, max_bytes, None, None)
-    }
-
     pub(crate) fn open_at_with_searchable_kinds(
         storage_dir: impl Into<PathBuf>,
         max_bytes: u64,
@@ -181,23 +171,23 @@ impl HotEvents {
         Ok(())
     }
 
-    pub(crate) fn append_packet(&self, data: &[u8]) -> Result<(), Box<dyn Error>> {
-        let mut state = self
-            .state
-            .lock()
-            .map_err(|err| io::Error::other(err.to_string()))?;
-        ndb::NdbNote::from_bytes(data)?;
+    pub(crate) fn append_note<'a>(
+        &self,
+        note: ndb::NdbNote<'a>,
+    ) -> Result<LiveEvent<'a>, Box<dyn Error>> {
+        let data = note.as_bytes();
         let len = u32::try_from(data.len())?;
+        let search_text = text::normalized_search_text(&note, self.searchable_kinds.as_deref())?;
         let mut packet = Vec::with_capacity(size_of::<u32>() + data.len());
         packet.extend_from_slice(&len.to_le_bytes());
         packet.extend_from_slice(data);
 
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|err| io::Error::other(err.to_string()))?;
         state.append_with_rollback(|file| file.write_all(&packet))?;
-        append_to_search_index(
-            &mut state.hot_search_index,
-            data,
-            self.searchable_kinds.as_deref(),
-        )?;
+        append_to_search_index(&mut state.hot_search_index, data, &search_text)?;
         let hot_bytes = state.file.metadata()?.len();
         if hot_bytes > self.max_bytes {
             if self
@@ -224,7 +214,7 @@ impl HotEvents {
                 }
             }
         }
-        Ok(())
+        Ok(LiveEvent { note, search_text })
     }
 
     pub(crate) fn compact(&self) -> Result<CompactStats, Box<dyn Error>> {
@@ -263,15 +253,6 @@ impl HotEvents {
         }
 
         result
-    }
-
-    pub(crate) fn packet_matches_filter(
-        &self,
-        data: &[u8],
-        filter: &Filter,
-    ) -> Result<bool, Box<dyn Error>> {
-        EventPacket::from_data(data.to_vec())?
-            .matches_filter(filter, self.searchable_kinds.as_deref())
     }
 
     fn should_log_deferred_compaction(&self) -> bool {

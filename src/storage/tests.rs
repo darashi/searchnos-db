@@ -2,7 +2,6 @@ use super::search::{events_fingerprint, read_search_index};
 use super::*;
 use super::{
     event::read_event_packets_from_path,
-    hot::HotEvents,
     partition::{partition_event_paths, partition_path},
     search::search_index_path,
     sidecar_queue::SidecarUpdateQueue,
@@ -22,10 +21,10 @@ fn append_packet_keeps_hot_when_under_size_limit() {
     let dir = test_dir("under-limit");
     let hot_path = dir.join("hot.events");
     let partitions_dir = dir.join("partitions");
-    let hot = HotEvents::open_at(&dir, 1000).unwrap();
+    let storage = Storage::open_at(&dir, 1000).unwrap();
     let note = note("00", 10);
 
-    hot.append_packet(&note).unwrap();
+    storage.append_packet(&note).unwrap();
 
     assert_eq!(fs::read(&hot_path).unwrap(), packet(&note));
     assert!(!search_index_path(&hot_path).exists());
@@ -150,10 +149,10 @@ fn append_packet_compacts_hot_to_created_at_day_partition_when_over_size_limit()
     let dir = test_dir("over-limit");
     let hot_path = dir.join("hot.events");
     let partitions_dir = dir.join("partitions");
-    let hot = HotEvents::open_at(&dir, 1).unwrap();
+    let storage = Storage::open_at(&dir, 1).unwrap();
     let note = note("00", 10);
 
-    hot.append_packet(&note).unwrap();
+    storage.append_packet(&note).unwrap();
 
     assert_eq!(fs::read(&hot_path).unwrap(), Vec::<u8>::new());
     assert_eq!(
@@ -276,15 +275,15 @@ fn compact_sorts_partition_by_nip01_order() {
     let dir = test_dir("sort");
     let hot_path = dir.join("hot.events");
     let partitions_dir = dir.join("partitions");
-    let hot = HotEvents::open_at(&dir, 1).unwrap();
+    let storage = Storage::open_at(&dir, 1).unwrap();
 
     let old = note("11", 10);
     let newer_high_id = note("ff", 20);
     let newer_low_id = note("00", 20);
 
-    hot.append_packet(&old).unwrap();
-    hot.append_packet(&newer_high_id).unwrap();
-    hot.append_packet(&newer_low_id).unwrap();
+    storage.append_packet(&old).unwrap();
+    storage.append_packet(&newer_high_id).unwrap();
+    storage.append_packet(&newer_low_id).unwrap();
 
     assert_eq!(fs::read(&hot_path).unwrap(), Vec::<u8>::new());
     assert_eq!(
@@ -298,13 +297,13 @@ fn compact_writes_events_to_created_at_day_partitions() {
     let dir = test_dir("multi-day");
     let hot_path = dir.join("hot.events");
     let partitions_dir = dir.join("partitions");
-    let hot = HotEvents::open_at(&dir, 1).unwrap();
+    let storage = Storage::open_at(&dir, 1).unwrap();
 
     let day0 = note("00", 10);
     let day1 = note("11", SECONDS_PER_DAY + 10);
 
-    hot.append_packet(&day0).unwrap();
-    hot.append_packet(&day1).unwrap();
+    storage.append_packet(&day0).unwrap();
+    storage.append_packet(&day1).unwrap();
 
     assert_eq!(fs::read(&hot_path).unwrap(), Vec::<u8>::new());
     assert_eq!(
@@ -516,8 +515,8 @@ fn query_matches_nip01_filter_fields() {
         "hello nostr",
     );
     let other = note_with("dd", "bb", 30, 1, "[]", "hello nostr");
-    storage.append_packet(&matching).unwrap();
-    storage.append_packet(&other).unwrap();
+    let matching_event = storage.append_packet(&matching).unwrap();
+    let other_event = storage.append_packet(&other).unwrap();
 
     let filter = Filter::new()
         .authors([[0xbb; 32]])
@@ -527,6 +526,8 @@ fn query_matches_nip01_filter_fields() {
         .tag('e', "cc".repeat(32))
         .search("NOSTR");
 
+    assert!(matching_event.matches_filter(&filter).unwrap());
+    assert!(!other_event.matches_filter(&filter).unwrap());
     assert_eq!(storage.query(&[filter]).unwrap(), vec![matching]);
 }
 
@@ -1233,20 +1234,21 @@ fn query_search_normalizes_content_and_matches_all_terms() {
 }
 
 #[test]
-fn packet_matches_filter_uses_storage_search_logic() {
+fn live_event_matches_filter_using_indexed_text() {
     let dir = test_dir("packet-matches-search");
     let storage = Storage::open_at(&dir, 1000).unwrap();
 
     let packet = note_with("00", "aa", 10, 1, "[]", "Ｈｅｌｌｏ　　WORLD");
+    let event = storage.append_packet(&packet).unwrap();
 
     assert!(
-        storage
-            .packet_matches_filter(&packet, &Filter::new().search("world   hello"))
+        event
+            .matches_filter(&Filter::new().search("world   hello"))
             .unwrap()
     );
     assert!(
-        !storage
-            .packet_matches_filter(&packet, &Filter::new().search("hello missing"))
+        !event
+            .matches_filter(&Filter::new().search("hello missing"))
             .unwrap()
     );
 }

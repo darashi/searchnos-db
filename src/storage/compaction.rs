@@ -387,7 +387,11 @@ fn write_merged_packet(
     searchable_kinds: Option<&[u32]>,
 ) -> Result<(), Box<dyn Error>> {
     super::event::write_packet(partition, &packet.data)?;
-    append_to_search_index(search_index, &packet.data, searchable_kinds)?;
+    append_to_search_index(
+        search_index,
+        &packet.data,
+        &packet.search_text(searchable_kinds)?,
+    )?;
     visibility_summary.add_packet(packet)?;
     Ok(())
 }
