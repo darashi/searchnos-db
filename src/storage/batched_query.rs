@@ -19,7 +19,7 @@ use super::search::{
     SearchIndex, read_search_bloom_for_events, read_search_index_for_events, remove_file_if_exists,
     search_index_path,
 };
-use super::visibility::VisibilityIndex;
+use super::visibility::{VisibilityIndex, VisibilityReader};
 
 struct BatchedFilterState<'a> {
     query_index: usize,
@@ -242,6 +242,7 @@ impl HotEvents {
             let mut hot_candidates = hot_candidates.into_iter().peekable();
             let mut partition_candidate = None;
             let mut partition_finished = false;
+            let mut visibility = self.visibility_store.reader();
             let (mut requested_groups, mut include_non_search) =
                 (requested_groups, include_non_search);
 
@@ -283,7 +284,7 @@ impl HotEvents {
                     &mut filter_states,
                     &mut query_states,
                     &hot_visibility,
-                    &self.visibility_store,
+                    &mut visibility,
                     &mut emit,
                 )?;
                 if demand_changed {
@@ -601,7 +602,7 @@ fn emit_candidate(
     filter_states: &mut [BatchedFilterState<'_>],
     query_states: &mut [BatchedQueryState],
     hot_visibility: &VisibilityIndex,
-    visibility_store: &super::visibility::VisibilityStore,
+    visibility: &mut VisibilityReader<'_>,
     emit: &mut impl FnMut(EventPacket, &[usize]) -> Result<Vec<usize>, Box<dyn Error>>,
 ) -> Result<bool, Box<dyn Error>> {
     let mut visible = None;
@@ -636,7 +637,7 @@ fn emit_candidate(
             Some(is_visible) => is_visible,
             None => {
                 let is_visible = hot_visibility.is_visible(&candidate.packet)?
-                    && visibility_store.is_visible(&candidate.packet)?;
+                    && visibility.is_visible(&candidate.packet)?;
                 visible = Some(is_visible);
                 is_visible
             }

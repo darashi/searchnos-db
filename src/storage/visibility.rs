@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use lmdb::{
     Cursor, Database, DatabaseFlags, Environment, EnvironmentFlags, Error as LmdbError,
@@ -41,9 +42,37 @@ pub(crate) struct VisibilityIndex {
 
 pub(crate) struct VisibilityStore {
     env: Environment,
+    generation: AtomicU64,
     event_replace: Database,
     event_deletion: Database,
     event_replace_deletion: Database,
+}
+
+pub(super) struct VisibilityReader<'a> {
+    store: &'a VisibilityStore,
+    generation: u64,
+    txn: Option<RoTransaction<'a>>,
+}
+
+impl VisibilityReader<'_> {
+    pub(super) fn is_visible(&mut self, packet: &EventPacket) -> Result<bool, Box<dyn Error>> {
+        if packet.kind == DELETION_KIND {
+            return Ok(true);
+        }
+
+        // Compaction or reindex can commit while a query is streaming.
+        // Release the old snapshot before taking a new LMDB reader slot.
+        let generation = self.store.generation.load(Ordering::Acquire);
+        if self.generation != generation {
+            self.txn = None;
+            self.generation = generation;
+        }
+        let txn = match &self.txn {
+            Some(txn) => txn,
+            None => self.txn.insert(self.store.env.begin_ro_txn()?),
+        };
+        self.store.is_visible_in_txn(txn, packet)
+    }
 }
 
 #[derive(Default)]
@@ -125,6 +154,7 @@ impl VisibilityStore {
             env.create_db(Some("Event__replaceDeletion"), DatabaseFlags::empty())?;
         Ok(Self {
             env,
+            generation: AtomicU64::new(0),
             event_replace,
             event_deletion,
             event_replace_deletion,
@@ -168,12 +198,16 @@ impl VisibilityStore {
             )?;
         }
         txn.commit()?;
+        self.generation.fetch_add(1, Ordering::Release);
         Ok(())
     }
 
-    pub(crate) fn is_visible(&self, packet: &EventPacket) -> Result<bool, Box<dyn Error>> {
-        let txn = self.env.begin_ro_txn()?;
-        self.is_visible_in_txn(&txn, packet)
+    pub(super) fn reader(&self) -> VisibilityReader<'_> {
+        VisibilityReader {
+            store: self,
+            generation: 0,
+            txn: None,
+        }
     }
 
     fn is_visible_in_txn(
@@ -181,10 +215,6 @@ impl VisibilityStore {
         txn: &RoTransaction<'_>,
         packet: &EventPacket,
     ) -> Result<bool, Box<dyn Error>> {
-        if packet.kind == DELETION_KIND {
-            return Ok(true);
-        }
-
         if let Some(key) = replaceable_key(packet) {
             match txn.get(self.event_replace, &strfry_replace_key(&key)) {
                 Ok(value) => {

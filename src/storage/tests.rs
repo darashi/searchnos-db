@@ -1073,6 +1073,46 @@ fn queries_hide_deleted_events_wherever_they_are_stored() {
 }
 
 #[test]
+fn streaming_query_sees_deletions_and_replacements_compacted_mid_scan() {
+    let dir = test_dir("visibility-mid-scan");
+    let storage = Storage::open_at(&dir, u64::MAX).unwrap();
+    let first = note("11", 40);
+    let target = note_with("22", "aa", 30, 1, "[]", "target");
+    let profile = note_with("33", "aa", 20, 0, "[]", r#"{"name":"old"}"#);
+    let last = note("44", 10);
+    for event in [&first, &target, &profile, &last] {
+        storage.append_packet(event).unwrap();
+    }
+    storage.compact().unwrap();
+
+    let deletion = note_with(
+        "55",
+        "aa",
+        50,
+        5,
+        &format!(r#"[["e","{}"]]"#, "22".repeat(32)),
+        "",
+    );
+    let replacement = note_with("66", "aa", 60, 0, "[]", r#"{"name":"new"}"#);
+    let mut results = Vec::new();
+    storage
+        .query_streaming(&[Filter::new()], |packet| {
+            if results.is_empty() {
+                storage.append_packet(&deletion)?;
+                storage.append_packet(&replacement)?;
+                storage.compact()?;
+            }
+            results.push(packet);
+            Ok(())
+        })
+        .unwrap();
+
+    assert_eq!(results, vec![first, last]);
+    drop(storage);
+    fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn query_search_returns_lowest_id_for_replaceable_timestamp_tie() {
     let dir = test_dir("query-replaceable-tie");
     let storage = Storage::open_at(&dir, 1000).unwrap();
