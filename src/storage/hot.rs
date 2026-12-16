@@ -19,10 +19,7 @@ use super::event::{
 };
 use super::partition::orphaned_compacting_hot_paths;
 use super::recovery::recover_hot_events;
-use super::search::{
-    SearchIndex, append_to_search_index, build_search_index, remove_file_if_exists,
-    search_index_path,
-};
+use super::search::{remove_file_if_exists, search_index_path};
 use super::sidecar_queue::SidecarUpdateQueue;
 use super::text;
 use super::visibility::{VisibilityStore, visibility_store_path};
@@ -47,9 +44,41 @@ pub(crate) struct HotEvents {
     deferred_compaction_last_log_unix: AtomicU64,
 }
 
+/// Hot packets are already in memory when we search them. Only partition
+/// sidecars need file offsets, a fingerprint and a Bloom filter.
+#[derive(Clone, Default)]
+pub(super) struct HotSearchIndex {
+    text: Vec<u8>,
+    ends: Vec<usize>,
+}
+
+impl HotSearchIndex {
+    fn extend(
+        &mut self,
+        packets: &[EventPacket],
+        kinds: Option<&[u32]>,
+    ) -> Result<(), Box<dyn Error>> {
+        self.ends.reserve(packets.len());
+        for packet in packets {
+            self.push(&packet.search_text(kinds)?);
+        }
+        Ok(())
+    }
+
+    fn push(&mut self, text: &str) {
+        self.text.extend_from_slice(text.as_bytes());
+        self.ends.push(self.text.len());
+    }
+
+    pub(super) fn record_text(&self, index: usize) -> &[u8] {
+        let start = if index == 0 { 0 } else { self.ends[index - 1] };
+        &self.text[start..self.ends[index]]
+    }
+}
+
 pub(crate) struct HotState {
     pub(crate) file: File,
-    pub(crate) hot_search_index: SearchIndex,
+    pub(super) hot_search_index: HotSearchIndex,
     write_failed: bool,
 }
 
@@ -106,7 +135,9 @@ impl HotEvents {
             .append(true)
             .open(&path)?;
         let hot_packets = recover_hot_events(&mut file, &path)?;
-        let hot_search_index = build_search_index(&hot_packets, searchable_kinds.as_deref())
+        let mut hot_search_index = HotSearchIndex::default();
+        hot_search_index
+            .extend(&hot_packets, searchable_kinds.as_deref())
             .map_err(|err| error_with_path("build search index for events", &path, err))?;
         file.seek(SeekFrom::End(0))?;
         remove_file_if_exists(search_index_path(&path))?;
@@ -187,7 +218,7 @@ impl HotEvents {
             .lock()
             .map_err(|err| io::Error::other(err.to_string()))?;
         state.append_with_rollback(|file| file.write_all(&packet))?;
-        append_to_search_index(&mut state.hot_search_index, data, &search_text)?;
+        state.hot_search_index.push(&search_text);
         let hot_bytes = state.file.metadata()?.len();
         if hot_bytes > self.max_bytes {
             if self
@@ -274,12 +305,7 @@ impl HotEvents {
     }
 
     fn rotate_hot_for_compaction(&self, state: &mut HotState) -> Result<PathBuf, Box<dyn Error>> {
-        rotate_hot_for_compaction(
-            &self.path,
-            self.searchable_kinds.as_deref(),
-            &self.compacting_paths,
-            state,
-        )
+        rotate_hot_for_compaction(&self.path, &self.compacting_paths, state)
     }
 
     fn spawn_compaction(&self, compact_path: PathBuf, hot_bytes: u64) {
@@ -352,10 +378,10 @@ impl HotEvents {
             .clone())
     }
 
-    pub(crate) fn hot_snapshot(
+    pub(super) fn hot_snapshot(
         &self,
         needs_search: bool,
-    ) -> Result<(Vec<EventPacket>, Option<SearchIndex>), Box<dyn Error>> {
+    ) -> Result<(Vec<EventPacket>, Option<HotSearchIndex>), Box<dyn Error>> {
         let mut state = self
             .state
             .lock()
@@ -363,20 +389,18 @@ impl HotEvents {
         let mut packets = read_event_packets(&mut state.file)
             .map_err(|err| error_with_path("read events", &self.path, err))?;
         let compacting_paths = self.compacting_paths_snapshot()?;
-        if compacting_paths.is_empty() {
-            let index =
-                (needs_search && !packets.is_empty()).then(|| state.hot_search_index.clone());
-            return Ok((packets, index));
-        }
+        let mut index = needs_search.then(|| state.hot_search_index.clone());
 
         // Rotation needs the state lock, but the rotated files are immutable.
         drop(state);
         for path in compacting_paths {
-            packets.extend(read_event_packets_from_path(&path)?);
+            let rotated = read_event_packets_from_path(&path)?;
+            if let Some(index) = &mut index {
+                index.extend(&rotated, self.searchable_kinds.as_deref())?;
+            }
+            packets.extend(rotated);
         }
-        let index = (needs_search && !packets.is_empty())
-            .then(|| build_search_index(&packets, self.searchable_kinds.as_deref()))
-            .transpose()?;
+        let index = index.filter(|_| !packets.is_empty());
         Ok((packets, index))
     }
 }
@@ -398,7 +422,6 @@ fn acquire_storage_lock(storage_dir: &Path) -> Result<File, Box<dyn Error>> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::storage::search::empty_search_index;
 
     fn hot_state() -> (PathBuf, HotState) {
         let path = std::env::temp_dir().join(format!(
@@ -419,7 +442,7 @@ mod tests {
             path,
             HotState {
                 file,
-                hot_search_index: empty_search_index(None),
+                hot_search_index: HotSearchIndex::default(),
                 write_failed: false,
             },
         )
@@ -444,7 +467,7 @@ mod tests {
 
             assert_eq!(error.kind(), io::ErrorKind::StorageFull);
             assert_eq!(fs::read(&path).unwrap(), b"existing data");
-            assert_eq!(state.hot_search_index.record_count(), 0);
+            assert!(state.hot_search_index.ends.is_empty());
             state
                 .append_with_rollback(|file| file.write_all(b"next data"))
                 .unwrap();

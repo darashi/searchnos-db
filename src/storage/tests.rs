@@ -567,16 +567,26 @@ fn query_limit_returns_newest_events_in_nip01_order() {
 }
 
 #[test]
-fn query_limit_zero_returns_no_events() {
+fn query_with_only_zero_limits_skips_the_hot_file() {
     let dir = test_dir("query-limit-zero");
     let storage = Storage::open_at(&dir, 1000).unwrap();
-
     storage.append_packet(&note("00", 10)).unwrap();
 
-    assert_eq!(
-        storage.query(&[Filter::new().limit(0)]).unwrap(),
-        Vec::<Vec<u8>>::new()
-    );
+    // A partial length prefix makes any attempt to read the hot file fail.
+    OpenOptions::new()
+        .append(true)
+        .open(dir.join("hot.events"))
+        .unwrap()
+        .write_all(&[1])
+        .unwrap();
+    let filters = [
+        Filter::new().limit(0),
+        Filter::new().search("rust").limit(0),
+    ];
+    assert!(storage.query(&filters).unwrap().is_empty());
+    assert!(storage.query(&[Filter::new()]).is_err());
+    drop(storage);
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -618,6 +628,51 @@ fn query_applies_limit_per_filter_before_or_deduplication() {
     ];
 
     assert_eq!(storage.query(&filters).unwrap(), vec![overlap, kind_only]);
+}
+
+#[test]
+fn batched_queries_count_duplicate_copies_once_per_matching_filter() {
+    let dir = test_dir("batched-duplicates");
+    let storage = Storage::open_at(&dir, u64::MAX).unwrap();
+    let both = note_with("00", "aa", 10, 1, "[]", "rust rust");
+    let search_only = note_with("11", "bb", 10, 1, "[]", "rust");
+    let author_only = note_with("22", "aa", 10, 1, "[]", "other");
+    let extra = note_with("33", "aa", 10, 1, "[]", "rust");
+    for event in [&extra, &both, &author_only] {
+        storage.append_packet(event).unwrap();
+    }
+    storage.compact().unwrap();
+    for event in [&both, &search_only, &both] {
+        storage.append_packet(event).unwrap();
+    }
+
+    let skipped = [Filter::new().search("other").limit(0)];
+    let overlapping = [
+        Filter::new().search("rust").limit(2),
+        Filter::new().authors([[0xaa; 32]]).limit(2),
+    ];
+    let search = [Filter::new().search("rust").limit(1)];
+    let mut results = Vec::new();
+    storage
+        .query_streaming_batch(
+            &[&skipped, &overlapping, &search],
+            |_| true,
+            |packet, queries| {
+                results.push((packet, queries.to_vec()));
+                Ok(Vec::new())
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        results,
+        vec![
+            (both, vec![1, 2]),
+            (search_only, vec![1]),
+            (author_only, vec![1])
+        ]
+    );
+    drop(storage);
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]
@@ -772,6 +827,42 @@ fn hot_search_finds_match_after_a_false_match_across_records() {
         storage.query(&[Filter::new().search("草草")]).unwrap(),
         vec![fourth]
     );
+}
+
+#[test]
+fn hot_search_keeps_empty_records_aligned_across_reopen_and_rotation() {
+    let dir = test_dir("hot-search-offsets");
+    let open = || Storage::open_at_with_searchable_kinds(&dir, u64::MAX, None, Some(&[1])).unwrap();
+    let storage = open();
+    let skipped = note_with("00", "aa", 10, 2, "[]", "猫");
+    let first = note_with("11", "aa", 20, 1, "[]", "猫と犬");
+    let empty = note("22", 30);
+    for event in [&skipped, &first, &empty] {
+        storage.append_packet(event).unwrap();
+    }
+    let filters = [Filter::new().search("猫")];
+    assert_eq!(
+        storage.query(&filters).unwrap(),
+        std::slice::from_ref(&first)
+    );
+    drop(storage);
+
+    let storage = open();
+    let second = note_with("33", "aa", 40, 1, "[]", "黒猫");
+    storage.append_packet(&second).unwrap();
+    assert_eq!(
+        storage.query(&filters).unwrap(),
+        vec![second, first.clone()]
+    );
+    storage.compact().unwrap();
+    let dog = note_with("44", "aa", 50, 1, "[]", "犬");
+    storage.append_packet(&dog).unwrap();
+    assert_eq!(
+        storage.query(&[Filter::new().search("犬")]).unwrap(),
+        vec![dog, first]
+    );
+    drop(storage);
+    fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

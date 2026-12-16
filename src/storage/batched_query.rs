@@ -12,7 +12,7 @@ use crate::nostr::Filter;
 
 use super::IO_BUFFER_BYTES;
 use super::event::{EventPacket, error_with_path, read_event_packet};
-use super::hot::HotEvents;
+use super::hot::{HotEvents, HotSearchIndex};
 use super::partition::partition_event_paths;
 use super::query::{compare_packets, effective_limit, partition_day_overlaps_filter};
 use super::search::{
@@ -31,7 +31,9 @@ struct BatchedFilterState<'a> {
 #[derive(Default)]
 struct BatchedQueryState {
     active: bool,
-    emitted: BTreeSet<[u8; 32]>,
+    // Both sources are merged in (created_at DESC, id ASC) order, so all
+    // copies of a verified event are adjacent, including timestamp ties.
+    last_emitted: Option<[u8; 32]>,
 }
 
 struct SearchGroup {
@@ -125,6 +127,15 @@ impl SearchMatcher {
             return Vec::new();
         };
 
+        if let [group] = self.groups.as_slice()
+            && group.terms.len() == 1
+        {
+            return if enabled_groups[0] && requested_groups[0] && automaton.is_match(bytes) {
+                vec![0]
+            } else {
+                Vec::new()
+            };
+        }
         self.generation = self.generation.wrapping_add(1);
         if self.generation == 0 {
             self.matched_generation.fill(0);
@@ -159,15 +170,16 @@ impl HotEvents {
     ) -> Result<(), Box<dyn Error>> {
         let started_at = Instant::now();
         let (mut filter_states, mut search_matcher) = build_filter_states(queries)?;
+        if filter_states.is_empty() {
+            return Ok(());
+        }
         let mut query_states = (0..queries.len())
             .map(|_| BatchedQueryState {
                 active: true,
                 ..BatchedQueryState::default()
             })
             .collect::<Vec<_>>();
-        let needs_search = filter_states
-            .iter()
-            .any(|state| state.search_group.is_some() && state.remaining != Some(0));
+        let needs_search = !search_matcher.groups.is_empty();
         let (hot_packets, hot_search_index) = self.hot_snapshot(needs_search)?;
         let hot_visibility = VisibilityIndex::from_packets(&hot_packets)?;
         let mut hot_by_day = BTreeMap::<u64, Vec<(usize, EventPacket)>>::new();
@@ -287,7 +299,7 @@ impl HotEvents {
 
         // Internal scans without search (health checks, negentropy, dump) would
         // flood the log, so only searches are logged.
-        if !search_matcher.groups.is_empty() {
+        if needs_search {
             info!(
                 queries = queries.len(),
                 filters = filter_states.len(),
@@ -371,6 +383,10 @@ fn build_filter_states<'a>(
 
     for (query_index, filters) in queries.iter().copied().enumerate() {
         for filter in filters {
+            let remaining = effective_limit(filter);
+            if remaining == Some(0) {
+                continue;
+            }
             let terms = filter.search_terms.as_slice();
             let search_group = if terms.is_empty() {
                 None
@@ -385,7 +401,7 @@ fn build_filter_states<'a>(
             states.push(BatchedFilterState {
                 query_index,
                 filter,
-                remaining: effective_limit(filter),
+                remaining,
                 search_group,
             });
         }
@@ -450,7 +466,7 @@ fn wanted_without_search(
 
 fn hot_candidates(
     hot: Vec<(usize, EventPacket)>,
-    search_index: Option<&SearchIndex>,
+    search_index: Option<&HotSearchIndex>,
     enabled_groups: &[bool],
     include_non_search: bool,
     matcher: &mut SearchMatcher,
@@ -592,8 +608,9 @@ fn emit_candidate(
     let mut query_indexes = Vec::new();
     let mut demand_changed = false;
     for state in filter_states.iter_mut() {
+        let query = &mut query_states[state.query_index];
         if state.remaining == Some(0)
-            || !query_states[state.query_index].active
+            || !query.active
             || !partition_day_overlaps_filter(unix_day, state.filter)
         {
             continue;
@@ -609,14 +626,10 @@ fn emit_candidate(
         {
             continue;
         }
-        // The same event can come from both the hot file and a partition. Its
-        // second copy must not use up the limit of a query that already sent it.
-        let query_index = state.query_index;
-        if !query_indexes.contains(&query_index)
-            && query_states[query_index]
-                .emitted
-                .contains(&candidate.packet.id)
-        {
+        // Filters of one query are contiguous. A second filter on this
+        // candidate still consumes its own limit, but a second copy does not.
+        let already_matched = query_indexes.last() == Some(&state.query_index);
+        if !already_matched && query.last_emitted == Some(candidate.packet.id) {
             continue;
         }
         let is_visible = match visible {
@@ -636,10 +649,8 @@ fn emit_candidate(
             *remaining = remaining.saturating_sub(1);
             demand_changed |= *remaining == 0;
         }
-        if query_states[state.query_index]
-            .emitted
-            .insert(candidate.packet.id)
-        {
+        if !already_matched {
+            query.last_emitted = Some(candidate.packet.id);
             query_indexes.push(state.query_index);
         }
     }
@@ -659,6 +670,15 @@ fn emit_candidate(
 #[cfg(test)]
 mod tests {
     use super::SearchMatcher;
+
+    #[test]
+    fn single_term_matches_once_only_when_enabled_and_requested() {
+        let mut matcher = SearchMatcher::new(vec![vec!["aa".to_owned()]]).unwrap();
+        assert_eq!(matcher.matching_groups(b"aaaa", &[true], &[true]), vec![0]);
+        assert!(matcher.matching_groups(b"a", &[true], &[true]).is_empty());
+        assert!(matcher.matching_groups(b"aa", &[false], &[true]).is_empty());
+        assert!(matcher.matching_groups(b"aa", &[true], &[false]).is_empty());
+    }
 
     #[test]
     fn matcher_finds_overlapping_and_contained_terms() {

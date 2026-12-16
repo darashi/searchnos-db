@@ -15,7 +15,6 @@ const SEARCH_BLOOM_BYTES: usize = 256 * 1024;
 const SEARCH_BLOOM_BITS: u64 = (SEARCH_BLOOM_BYTES as u64) * 8;
 const SEARCH_BLOOM_HASHES: u64 = 7;
 
-#[derive(Clone)]
 pub(crate) struct SearchIndex {
     fingerprint: EventsFingerprint,
     text_rules_hash: u64,
@@ -56,7 +55,6 @@ impl SearchIndex {
     }
 }
 
-#[derive(Clone)]
 enum SearchIndexRecords {
     Owned(Vec<SearchIndexRecord>),
     Mapped {
@@ -107,7 +105,6 @@ impl SearchIndexRecords {
     }
 }
 
-#[derive(Clone)]
 enum SearchIndexOffsets {
     Owned(Vec<u64>),
     Mapped {
@@ -172,7 +169,6 @@ impl SearchIndexOffsets {
     }
 }
 
-#[derive(Clone)]
 enum SearchIndexText {
     Owned(Vec<u8>),
     Mapped { mmap: Arc<Mmap>, offset: usize },
@@ -262,7 +258,7 @@ pub(crate) fn append_to_search_index(
     Ok(())
 }
 
-pub(crate) fn build_search_index(
+fn build_search_index(
     packets: &[EventPacket],
     searchable_kinds: Option<&[u32]>,
 ) -> Result<SearchIndex, Box<dyn Error>> {
@@ -566,7 +562,6 @@ pub(crate) fn sync_parent_dir(path: &Path) -> io::Result<()> {
     }
 }
 
-#[derive(Clone)]
 pub(crate) enum SearchBloom {
     Owned(Vec<u8>),
     Mapped { mmap: Arc<Mmap>, offset: usize },

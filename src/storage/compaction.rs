@@ -179,18 +179,13 @@ fn prepare_pending_compaction(
         return Ok(None);
     }
 
-    let compact_path = rotate_hot_for_compaction(
-        &context.path,
-        context.searchable_kinds.as_deref(),
-        &context.compacting_paths,
-        &mut state,
-    )?;
+    let compact_path =
+        rotate_hot_for_compaction(&context.path, &context.compacting_paths, &mut state)?;
     Ok(Some((compact_path, hot_bytes)))
 }
 
 pub(crate) fn rotate_hot_for_compaction(
     path: &Path,
-    searchable_kinds: Option<&[u32]>,
     compacting_paths: &Mutex<Vec<PathBuf>>,
     state: &mut HotState,
 ) -> Result<PathBuf, Box<dyn Error>> {
@@ -203,7 +198,7 @@ pub(crate) fn rotate_hot_for_compaction(
         .lock()
         .map_err(|err| io::Error::other(err.to_string()))?
         .push(compact_path.clone());
-    if let Err(err) = open_new_hot_file(path, searchable_kinds, state) {
+    if let Err(err) = open_new_hot_file(path, state) {
         error!(
             path = %path.display(),
             %err,
@@ -214,17 +209,13 @@ pub(crate) fn rotate_hot_for_compaction(
     Ok(compact_path)
 }
 
-fn open_new_hot_file(
-    path: &Path,
-    searchable_kinds: Option<&[u32]>,
-    state: &mut HotState,
-) -> io::Result<()> {
+fn open_new_hot_file(path: &Path, state: &mut HotState) -> io::Result<()> {
     state.file = OpenOptions::new()
         .create(true)
         .read(true)
         .append(true)
         .open(path)?;
-    state.hot_search_index = empty_search_index(searchable_kinds);
+    state.hot_search_index = Default::default();
     remove_file_if_exists(search_index_path(path))?;
     state.file.seek(SeekFrom::End(0))?;
     Ok(())
