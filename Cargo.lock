@@ -96,7 +96,7 @@ source = "git+https://github.com/darashi/ndb-note-rs#5126c5cc530721da721c953052c
 [[package]]
 name = "nostrwire"
 version = "0.1.0"
-source = "git+https://github.com/darashi/nostrwire#73d1e5ca50ad4d2a6a47db342b14fb6f92e04951"
+source = "git+https://github.com/darashi/nostrwire#3e7e9c4064810708fadd66de5ed8d8f804e0586d"
 
 [[package]]
 name = "pin-project-lite"
